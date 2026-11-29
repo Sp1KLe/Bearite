@@ -5362,6 +5362,8 @@ struct TourState {
     long long bootAt = 0, t = 0, loadedAt = 0;
     std::string startScene, before, curName;
     void *getCount = nullptr, *getPath = nullptr;
+    bool useNames = false;                 // API списка сцен у игры недоступен: идём по именам
+    std::vector<std::string> names;
 } g_tour;
 
 void tour_status(const std::string& s) {
@@ -5374,18 +5376,18 @@ void tour_save() {
 
 void tour_finish(bool done, const std::string& why) {
     unlink((g_mapsDir + "/_export_tour").c_str());
-    unlink((g_mapsDir + "/_export_textures").c_str());
+    if (done) unlink((g_mapsDir + "/_export_textures").c_str());   // при неудаче выгрузка остаётся включённой: текстуры пишутся, пока ходишь сам
     char b[256];
     snprintf(b, sizeof b, "%s Выгружено файлов: %d.", why.c_str(), g_tp.exportedTotal);
-    tour_status(done ? std::string("Готово. ") + b : b);
+    tour_status(done ? std::string("Готово. ") + b : std::string(b) + " Выгрузка остаётся включённой, ходи по сценам сам.");
     logf_("автовыгрузка текстур: %s", b);
     g_tour.phase = 0;
     g_tour.inited = false;
-    if (done && !g_tour.startScene.empty() && g_tour.startScene != g_scene) load_scene(g_tour.startScene);
+    if (done) { const std::string back = g_tour.useNames ? std::string("hub") : g_tour.startScene; if (!back.empty() && back != g_scene) load_scene(back); }
 }
 
 void tour_tick(long long now) {
-    static long long chk = 0;
+    static long long chk = 0, waitLog = 0;
     if (g_tour.phase == 0 || g_tour.phase == 3) {
         if (now - chk < 500 && g_tour.phase == 0) return;
         chk = now;
@@ -5398,13 +5400,17 @@ void tour_tick(long long now) {
         return;
     }
     if (!g_tour.inited) {
-        static long long waitLog = 0;
         if (g_scene.empty() || !F.load_scene) {   // g_engineOk не требуем: он про движок карт и может быть false, а обходу сцен он не нужен
             if (now - waitLog > 15000) { waitLog = now; logf_("автовыгрузка текстур: флаг есть, жду (сцена «%s», загрузка сцен %s)", g_scene.c_str(), F.load_scene ? "есть" : "НЕДОСТУПНА"); }
             return;
         }
-        if (!g_tour.bootAt) { g_tour.bootAt = now; logf_("автовыгрузка текстур: флаг найден, сцена «%s», начну через 10 с", g_scene.c_str()); return; }
-        if (now - g_tour.bootAt < 10000) return;   // даём игре дойти до меню
+        if (g_scene != "hub") {   // обход стартует из хаба: игрок уже выбрал сохранение, сцены грузятся поверх живой игры
+            if (now - waitLog > 15000) { waitLog = now; logf_("автовыгрузка текстур: жду хаб (сейчас «%s»): выбери сохранение и зайди в игру", g_scene.c_str()); }
+            g_tour.bootAt = 0;
+            return;
+        }
+        if (!g_tour.bootAt) { g_tour.bootAt = now; logf_("автовыгрузка текстур: хаб, начну через 10 с"); return; }
+        if (now - g_tour.bootAt < 10000) return;
         g_tour.inited = true;
         g_tour.startScene = g_scene;
         std::vector<unsigned char> raw;
@@ -5427,7 +5433,13 @@ void tour_tick(long long now) {
         void* cv = g_tour.getCount ? inv(g_tour.getCount, nullptr) : nullptr;
         g_tour.count = cv ? *(const int*)obj_unbox(cv) : 0;
         logf_("автовыгрузка текстур: сцен в сборке %d, начинаю с %d (счёт=%d путь=%d)", g_tour.count, g_tour.next, g_tour.getCount != 0, g_tour.getPath != 0);
-        if (g_tour.count <= 0 || !g_tour.getPath) { tour_finish(false, "Не удалось получить список сцен игры."); return; }
+        g_tour.useNames = g_tour.count <= 0 || !g_tour.getPath;
+        if (g_tour.useNames) {   // у игры нет API списка сцен (вырезан): идём по именам, известным из логов; чужих имён Unity просто не найдёт
+            g_tour.names = {"hub", "backrooms", "level_1", "level_2", "level_3", "level_4", "level_5", "level_6", "level_7", "level_8", "level_9", "level_10",
+                            "level_11", "level_12", "level_13", "level_14", "level_15", "level_16", "level_17", "level_18", "level_19", "level_20", "save_select"};
+            g_tour.count = (int)g_tour.names.size();
+            logf_("автовыгрузка текстур: списка сцен у игры нет, иду по именам (%d), несуществующие пропущу", g_tour.count);
+        }
         g_tour.phase = 1;
         g_tour.t = 0;
     }
@@ -5438,12 +5450,17 @@ void tour_tick(long long now) {
         tour_save();
         int idx = g_tour.cur;
         void* a[1] = {&idx};
-        std::string path = utf8(inv(g_tour.getPath, nullptr, a));
+        std::string path = g_tour.useNames ? g_tour.names[idx] : utf8(inv(g_tour.getPath, nullptr, a));
         size_t sl = path.find_last_of('/');
         g_tour.curName = path.substr(sl == std::string::npos ? 0 : sl + 1);
         char b[256];
         snprintf(b, sizeof b, "Идёт выгрузка: сцена %d из %d (%s). Выгружено файлов: %d. Ничего не трогай в игре.", idx + 1, g_tour.count, g_tour.curName.c_str(), g_tp.exportedTotal);
         tour_status(b);
+        if (g_tour.useNames && g_scene == path) {   // уже в этой сцене: просто стоим и выгружаем
+            g_tp.scene = g_scene; g_tp.burst = 0; g_tp.nextScan = now + 500;
+            g_tour.phase = 3; g_tour.t = now + 14000;
+            return;
+        }
         if (path.empty() || !load_scene(path)) {
             logf_("автовыгрузка текстур: сцена %d не загрузилась, пропускаю", idx);
             g_tour.next = idx + 1; g_tour.cur = -1; tour_save();
@@ -5455,7 +5472,14 @@ void tour_tick(long long now) {
         g_tour.phase = 2;
         g_tour.t = now + 500;
     } else if (g_tour.phase == 2) {
-        if (g_scene != g_tour.before || now - g_tour.loadedAt > 7000) {   // сцена сменилась (или та же самая перезагрузилась)
+        bool changed = g_scene != g_tour.before;
+        if (!changed && g_tour.useNames && now - g_tour.loadedAt > 7000) {
+            logf_("автовыгрузка текстур: сцены «%s» нет в игре, пропускаю", g_tour.curName.c_str());
+            g_tour.next = g_tour.cur + 1; g_tour.cur = -1; tour_save();
+            g_tour.phase = 1; g_tour.t = now + 300;
+            return;
+        }
+        if (changed || now - g_tour.loadedAt > 7000) {   // сцена сменилась (или та же самая перезагрузилась)
             g_tp.scene = g_scene; g_tp.burst = 0; g_tp.nextScan = now + 1500;
             g_tour.phase = 3;
             g_tour.t = now + 14000;
