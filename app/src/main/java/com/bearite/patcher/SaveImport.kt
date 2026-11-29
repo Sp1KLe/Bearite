@@ -12,7 +12,7 @@ import java.io.File
  * Загрузка сохранения .sba с телефона: файл выбирается в проводнике и кладётся в папку сохранений игры.
  * Игра работает внутри лаунчера, поэтому её данные лежат в папках лаунчера (внутренней и в Android/data/.../files).
  * Игра читает сохранение только под СВОИМ именем и из СВОЕЙ папки, поэтому файл не просто кладётся рядом:
- * если настоящий файл игры уже есть (в любой из двух папок), его содержимое заменяется; если ещё нет, файл пишется в обе папки.
+ * если настоящий файл игры уже есть (в любой из двух папок), его содержимое заменяется; если ещё нет, файл пишется во внутреннюю папку лаунчера (там игра хранит свои .sba). Служебный migration-marker.sba не трогается.
  */
 class SaveImport(private val act: AppCompatActivity) {
 
@@ -20,12 +20,15 @@ class SaveImport(private val act: AppCompatActivity) {
         /** Сначала видимая в проводнике Android/data/…/files, потом внутренняя папка лаунчера. */
         private fun rootsOf(ctx: Context): List<File> = listOfNotNull(ctx.getExternalFilesDir(null), ctx.filesDir).distinctBy { it.absolutePath }
 
+        /** Служебные файлы игры с расширением .sba (например, маркер миграции на 28 байт): это не сохранения, их нельзя трогать. */
+        private fun isSave(f: File) = f.name.endsWith(".sba", ignoreCase = true) && !f.name.equals("migration-marker.sba", ignoreCase = true)
+
         private fun walk(dir: File, depth: Int, out: MutableList<File>, all: Boolean) {
             if (depth > 5 || out.size > 400) return
             val kids = try { dir.listFiles() } catch (_: Throwable) { null } ?: return
             for (f in kids) {
                 if (f.isDirectory) { if (f.name != "maps" && f.name != "cache") walk(f, depth + 1, out, all) }
-                else if (all || f.name.endsWith(".sba", ignoreCase = true)) out.add(f)
+                else if (all || isSave(f)) out.add(f)
             }
         }
 
@@ -38,14 +41,15 @@ class SaveImport(private val act: AppCompatActivity) {
                 val ext = ctx.getExternalFilesDir(null) ?: return
                 val int = ctx.filesDir
                 if (ext.absolutePath == int.absolutePath) return
-                val dropped = ext.listFiles { f -> f.isFile && f.name.endsWith(".sba", ignoreCase = true) } ?: return
+                val dropped = ext.listFiles { f -> f.isFile && isSave(f) } ?: return
                 if (dropped.isEmpty()) return
                 val inner = ArrayList<File>(); walk(int, 0, inner, false)
                 for (f in dropped) {
-                    val twin = inner.firstOrNull { it.name.equals(f.name, ignoreCase = true) } ?: continue
-                    if (f.length() == 0L || f.lastModified() <= twin.lastModified()) continue
+                    val twin = inner.firstOrNull { it.name.equals(f.name, ignoreCase = true) } ?: File(int, f.name)
+                    if (f.length() == 0L) continue
+                    if (twin.exists() && f.lastModified() <= twin.lastModified()) continue
                     val data = f.readBytes()
-                    if (twin.readBytes().contentEquals(data)) continue
+                    if (twin.exists() && twin.readBytes().contentEquals(data)) continue
                     twin.writeBytes(data)
                     BLog.i("сохранение: файл из проводника ${f.absolutePath} перенесён на место ${twin.absolutePath}, ${data.size} байт")
                 }
@@ -101,7 +105,7 @@ class SaveImport(private val act: AppCompatActivity) {
         val targets = when {
             same.isNotEmpty() -> same
             have.isNotEmpty() -> listOf(have.first())
-            else -> roots().map { File(it, safe) }
+            else -> listOf(File(act.filesDir, safe))   // игра держит свои .sba во внутренней папке (там же лежит её migration-marker.sba)
         }
         try {
             for (t in targets) {
