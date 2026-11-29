@@ -5165,7 +5165,7 @@ void tp_build_alpha_map() {
 /** Копия текстуры игры в PNG (полный размер, но не больше cap). Оригинал не трогаем: копируем через RenderTexture, поэтому работает и для закрытых от чтения. */
 void* tp_png_bytes(void* tex, int cap, void* alphaTex = nullptr) {
     static bool init = false;
-    static void *getW, *getH, *getTmp, *getTmp4, *relTmp, *blit, *setActive, *getActive, *readPx, *encode, *ctor2, *getPx, *setPx;
+    static void *getW, *getH, *getTmp, *getTmp4, *relTmp, *blit, *setActive, *getActive, *readPx, *encode, *ctor2, *getPx, *setPx, *getTmp5, *isSrgb;
     if (!init) {
         init = true;
         void* texK = bearite_find_class("UnityEngine", "Texture");
@@ -5176,6 +5176,9 @@ void* tp_png_bytes(void* tex, int cap, void* alphaTex = nullptr) {
         getH = sc_method(texK, "get_height", 0);
         getTmp = rtK ? find_method_types(rtK, "GetTemporary", {"Int32", "Int32"}) : nullptr;
         getTmp4 = rtK ? find_method_types(rtK, "GetTemporary", {"Int32", "Int32", "Int32", "RenderTextureFormat"}) : nullptr;   // явно ARGB32: с альфой
+        getTmp5 = rtK ? find_method_types(rtK, "GetTemporary", {"Int32", "Int32", "Int32", "RenderTextureFormat", "RenderTextureReadWrite"}) : nullptr;   // для линейных текстур
+        isSrgb = sc_method(texK, "get_isDataSRGB", 0);
+        logf_("выгрузка текстур: линейный буфер=%d, isDataSRGB=%d", getTmp5 != 0, isSrgb != 0);
         getPx = F.tex2d ? sc_method(F.tex2d, "GetPixels32", 0) : nullptr;
         setPx = F.tex2d ? sc_method(F.tex2d, "SetPixels32", 1) : nullptr;
         relTmp = rtK ? find_method_types(rtK, "ReleaseTemporary", {"RenderTexture"}) : nullptr;
@@ -5195,7 +5198,10 @@ void* tp_png_bytes(void* tex, int cap, void* alphaTex = nullptr) {
     if (w < 4 || h < 4) return nullptr;
     int sw = w < cap ? w : cap, sh = h < cap ? h : cap;
     void* rt = nullptr;
-    if (getTmp4) { int dpt = 0, fm = 0; void* g4[4] = {&sw, &sh, &dpt, &fm}; rt = inv(getTmp4, nullptr, g4); }   // RenderTextureFormat.ARGB32 = 0
+    bool linear = false;   // нецветовые текстуры (карты света, нормали, маски): копируем без гамма-преобразования, иначе выходят тёмными/кривыми
+    if (isSrgb) { void* sv = inv(isSrgb, tex); if (sv) linear = *(const unsigned char*)obj_unbox(sv) == 0; }
+    if (linear && getTmp5) { int dpt = 0, fm = 0, rw = 1; void* g5[5] = {&sw, &sh, &dpt, &fm, &rw}; rt = inv(getTmp5, nullptr, g5); if (rt) { static int n = 0; if (++n <= 5) logf_("выгрузка текстур: линейная текстура, копирую без гаммы"); } }
+    if (!rt && getTmp4) { int dpt = 0, fm = 0; void* g4[4] = {&sw, &sh, &dpt, &fm}; rt = inv(getTmp4, nullptr, g4); }   // RenderTextureFormat.ARGB32 = 0
     if (!rt) { void* ga[2] = {&sw, &sh}; rt = inv(getTmp, nullptr, ga); }
     if (!rt) return nullptr;
     void* ba[2] = {tex, rt};
