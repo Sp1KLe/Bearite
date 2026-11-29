@@ -5358,8 +5358,12 @@ void tour_tick(long long now) {
         return;
     }
     if (!g_tour.inited) {
-        if (!g_engineOk || g_scene.empty() || !F.load_scene) return;
-        if (!g_tour.bootAt) { g_tour.bootAt = now; return; }
+        static long long waitLog = 0;
+        if (g_scene.empty() || !F.load_scene) {   // g_engineOk не требуем: он про движок карт и может быть false, а обходу сцен он не нужен
+            if (now - waitLog > 15000) { waitLog = now; logf_("автовыгрузка текстур: флаг есть, жду (сцена «%s», загрузка сцен %s)", g_scene.c_str(), F.load_scene ? "есть" : "НЕДОСТУПНА"); }
+            return;
+        }
+        if (!g_tour.bootAt) { g_tour.bootAt = now; logf_("автовыгрузка текстур: флаг найден, сцена «%s», начну через 10 с", g_scene.c_str()); return; }
         if (now - g_tour.bootAt < 10000) return;   // даём игре дойти до меню
         g_tour.inited = true;
         g_tour.startScene = g_scene;
