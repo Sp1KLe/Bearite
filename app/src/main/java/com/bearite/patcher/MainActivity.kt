@@ -48,7 +48,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val saves = SaveImport(this)
-    private val pickSave = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    /** Выбор файла сохранения открывается сразу в корне памяти телефона (а не в последней папке, например Download). */
+    private class OpenFromRoot : ActivityResultContracts.OpenDocument() {
+        override fun createIntent(context: Context, input: Array<String>): Intent {
+            val i = super.createIntent(context, input)
+            try {
+                i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                    android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:"))
+            } catch (_: Throwable) {}
+            return i
+        }
+    }
+    private val pickSave = registerForActivityResult(OpenFromRoot()) { uri ->
         if (uri != null) saves.handle(uri)
     }
 
