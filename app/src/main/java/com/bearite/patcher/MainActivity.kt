@@ -88,6 +88,24 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<MaterialButton>(R.id.btn_pack_dir).setOnClickListener { pickPackDir.launch(null) }
         findViewById<MaterialButton>(R.id.btn_pack_names).setOnClickListener { copyTextureNames() }
+        // [AUTO-TOUR] начало
+        findViewById<MaterialButton>(R.id.btn_pack_tour).setOnClickListener {
+            if (packs.tourActive()) {
+                packs.stopTour(); refreshPacks()
+                Toast.makeText(this, "Автовыгрузка остановлена", Toast.LENGTH_LONG).show()
+            } else {
+                com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                    .setTitle("Выгрузить все текстуры?")
+                    .setMessage("Нажми «Играть с модами» и ничего не трогай: игра сама пройдёт по всем сценам (несколько минут, экран будет меняться) и выгрузит текстуры в пак «Оригинальные текстуры». Если игра вылетит, запусти её снова: выгрузка продолжится со следующей сцены. В конце всё выключится само, статус смотри здесь.")
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton("Включить") { _, _ ->
+                        packs.startTour(); refreshPacks()
+                        Toast.makeText(this, "Включено: запусти игру с модами и жди", Toast.LENGTH_LONG).show()
+                    }
+                    .show()
+            }
+        }
+        // [AUTO-TOUR] конец
         findViewById<MaterialButton>(R.id.btn_pack_export).setOnClickListener {
             val on = !packs.exportActive()
             packs.setExport(on)
@@ -367,6 +385,13 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.packs_empty).visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
         findViewById<MaterialButton>(R.id.btn_pack_export).text =
             if (packs.exportActive()) "Остановить выгрузку текстур игры" else "Выгрузить текстуры игры в пак"
+        // [AUTO-TOUR] начало
+        findViewById<MaterialButton>(R.id.btn_pack_tour).text =
+            if (packs.tourActive()) "Остановить автовыгрузку" else "Выгрузить все текстуры сами"
+        val tourSt = findViewById<TextView>(R.id.packs_tour_status)
+        val st = packs.tourStatus() ?: if (packs.tourActive()) "Включено: запусти игру с модами." else null
+        if (st != null) { tourSt.text = st; tourSt.visibility = View.VISIBLE } else tourSt.visibility = View.GONE
+        // [AUTO-TOUR] конец
         val warn = findViewById<TextView>(R.id.packs_warn)
         val crashed = packs.crashedOn()
         if (crashed != null) {

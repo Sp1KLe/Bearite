@@ -5006,6 +5006,7 @@ struct TpState {
     std::map<std::string, uintptr_t> own;                 // запасной путь: готовые текстуры из PNG (gc-handle, 0 = не вышло)
     long long nextScan = 0;
     int burst = 0, replaced = 0, failedN = 0, swapped = 0;
+    int exportedTotal = 0;                                // [AUTO-TOUR]
     std::string scene;
     void *type2d = nullptr, *typeMat = nullptr;
 } g_tp;
@@ -5273,6 +5274,7 @@ bool tp_apply(bool dump, bool exportOn) {
     if (g_tp.on || exportOn) unlink(guard.c_str());
     g_tp.replaced += rep;
     g_tp.failedN += fail;
+    g_tp.exportedTotal += exported;   // [AUTO-TOUR]
     if (exported) logf_("выгрузка текстур: записано %d новых PNG", exported);
     if (rep || fail) logf_("текстур-паки: заменено %d, не вышло на месте %d (всего %d и %d)", rep, fail, g_tp.replaced, g_tp.failedN);
     if (dump) {
@@ -5306,6 +5308,123 @@ void tp_tick(long long now) {
     else { g_tp.nextScan = now + (g_tp.burst < 3 ? gaps[g_tp.burst] : (exportOn ? 8000 : 30000)); ++g_tp.burst; }
     if (g_tp.on) tp_materials();
 }
+
+// [AUTO-TOUR] начало. Автовыгрузка текстур обходом сцен без участия игрока. Убирается целиком: этот блок, вызов tour_tick() в update(),
+// поле exportedTotal в TpState и кнопка в лаунчере (TexturePacks.startTour/stopTour/tourStatus, btn_pack_tour в page_mods.xml).
+// Лаунчер кладёт maps/_export_tour (строка 1 = следующая сцена по порядку сборки, строка 2 = сцена, которую грузили, -1 = никакая) и
+// maps/_export_textures. Игра при запуске ждёт ~10 с, потом по очереди грузит каждую сцену сборки и стоит в ней ~14 с, пока tp_tick пишет PNG.
+// Если игра упала на сцене, при следующем запуске она пропускается, остальные продолжаются. В конце флаги снимаются сами, игра возвращается
+// в стартовую сцену. Статус для лаунчера: maps/_export_status.txt.
+struct TourState {
+    int phase = 0;                 // 0 ждём/выключено, 1 грузим следующую, 2 ждём смену сцены, 3 стоим в сцене
+    bool inited = false;
+    int count = 0, next = 0, cur = -1;
+    long long bootAt = 0, t = 0, loadedAt = 0;
+    std::string startScene, before, curName;
+    void *getCount = nullptr, *getPath = nullptr;
+} g_tour;
+
+void tour_status(const std::string& s) {
+    if (FILE* f = fopen((g_mapsDir + "/_export_status.txt").c_str(), "w")) { fputs(s.c_str(), f); fclose(f); }
+}
+
+void tour_save() {
+    if (FILE* f = fopen((g_mapsDir + "/_export_tour").c_str(), "w")) { fprintf(f, "%d\n%d\n", g_tour.next, g_tour.cur); fclose(f); }
+}
+
+void tour_finish(bool done, const std::string& why) {
+    unlink((g_mapsDir + "/_export_tour").c_str());
+    unlink((g_mapsDir + "/_export_textures").c_str());
+    char b[256];
+    snprintf(b, sizeof b, "%s Выгружено файлов: %d.", why.c_str(), g_tp.exportedTotal);
+    tour_status(done ? std::string("Готово. ") + b : b);
+    logf_("автовыгрузка текстур: %s", b);
+    g_tour.phase = 0;
+    g_tour.inited = false;
+    if (done && !g_tour.startScene.empty() && g_tour.startScene != g_scene) load_scene(g_tour.startScene);
+}
+
+void tour_tick(long long now) {
+    static long long chk = 0;
+    if (g_tour.phase == 0 || g_tour.phase == 3) {
+        if (now - chk < 500 && g_tour.phase == 0) return;
+        chk = now;
+    }
+    if (access((g_mapsDir + "/_export_tour").c_str(), F_OK) != 0) {   // флага нет (или сняли кнопкой «Остановить»)
+        if (g_tour.phase != 0) logf_("автовыгрузка текстур: остановлена");
+        g_tour.phase = 0;
+        g_tour.inited = false;
+        g_tour.bootAt = 0;
+        return;
+    }
+    if (!g_tour.inited) {
+        if (!g_engineOk || g_scene.empty() || !F.load_scene) return;
+        if (!g_tour.bootAt) { g_tour.bootAt = now; return; }
+        if (now - g_tour.bootAt < 10000) return;   // даём игре дойти до меню
+        g_tour.inited = true;
+        g_tour.startScene = g_scene;
+        std::vector<unsigned char> raw;
+        if (read_file(g_mapsDir + "/_export_tour", raw)) {
+            std::string txt((const char*)raw.data(), raw.size());
+            int n = 0, c = -1;
+            if (sscanf(txt.c_str(), "%d %d", &n, &c) >= 1) { g_tour.next = n < 0 ? 0 : n; g_tour.cur = c; }
+        }
+        if (g_tour.cur >= 0) {   // игра упала внутри этой сцены: пропускаем её
+            logf_("автовыгрузка текстур: игра упала на сцене %d, пропускаю", g_tour.cur);
+            g_tour.next = g_tour.cur + 1;
+            g_tour.cur = -1;
+            unlink((g_mapsDir + "/_tp_guard").c_str());
+            tour_save();
+        }
+        void* smk = bearite_find_class("UnityEngine.SceneManagement", "SceneManager");
+        void* suk = bearite_find_class("UnityEngine.SceneManagement", "SceneUtility");
+        g_tour.getCount = sc_method(smk, "get_sceneCountInBuildSettings", 0);
+        g_tour.getPath = sc_method(suk, "GetScenePathByBuildIndex", 1);
+        void* cv = g_tour.getCount ? inv(g_tour.getCount, nullptr) : nullptr;
+        g_tour.count = cv ? *(const int*)obj_unbox(cv) : 0;
+        logf_("автовыгрузка текстур: сцен в сборке %d, начинаю с %d (счёт=%d путь=%d)", g_tour.count, g_tour.next, g_tour.getCount != 0, g_tour.getPath != 0);
+        if (g_tour.count <= 0 || !g_tour.getPath) { tour_finish(false, "Не удалось получить список сцен игры."); return; }
+        g_tour.phase = 1;
+        g_tour.t = 0;
+    }
+    if (now < g_tour.t) return;
+    if (g_tour.phase == 1) {
+        if (g_tour.next >= g_tour.count) { tour_finish(true, "Все сцены пройдены."); return; }
+        g_tour.cur = g_tour.next;
+        tour_save();
+        int idx = g_tour.cur;
+        void* a[1] = {&idx};
+        std::string path = utf8(inv(g_tour.getPath, nullptr, a));
+        size_t sl = path.find_last_of('/');
+        g_tour.curName = path.substr(sl == std::string::npos ? 0 : sl + 1);
+        char b[256];
+        snprintf(b, sizeof b, "Идёт выгрузка: сцена %d из %d (%s). Выгружено файлов: %d. Ничего не трогай в игре.", idx + 1, g_tour.count, g_tour.curName.c_str(), g_tp.exportedTotal);
+        tour_status(b);
+        if (path.empty() || !load_scene(path)) {
+            logf_("автовыгрузка текстур: сцена %d не загрузилась, пропускаю", idx);
+            g_tour.next = idx + 1; g_tour.cur = -1; tour_save();
+            g_tour.t = now + 1000;
+            return;
+        }
+        g_tour.before = g_scene;
+        g_tour.loadedAt = now;
+        g_tour.phase = 2;
+        g_tour.t = now + 500;
+    } else if (g_tour.phase == 2) {
+        if (g_scene != g_tour.before || now - g_tour.loadedAt > 7000) {   // сцена сменилась (или та же самая перезагрузилась)
+            g_tp.scene = g_scene; g_tp.burst = 0; g_tp.nextScan = now + 1500;
+            g_tour.phase = 3;
+            g_tour.t = now + 14000;
+        } else g_tour.t = now + 500;
+    } else if (g_tour.phase == 3) {
+        g_tour.next = g_tour.cur + 1;
+        g_tour.cur = -1;
+        tour_save();
+        g_tour.phase = 1;
+        g_tour.t = now + 300;
+    }
+}
+// [AUTO-TOUR] конец
 
 void update() {
     long long now = now_ms();
@@ -5347,6 +5466,7 @@ void update() {
         }
     }
     try { tp_tick(now); } catch (...) {}
+    try { tour_tick(now); } catch (...) {}   // [AUTO-TOUR]
     if (slow) { try { nick_tick(); } catch (...) {} }
     if (g_dirty && g_engineOk) {
         g_dirty = false;

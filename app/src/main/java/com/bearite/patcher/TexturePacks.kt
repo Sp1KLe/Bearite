@@ -142,6 +142,30 @@ class TexturePacks(private val ctx: Context) {
         } else f.delete()
     }
 
+    // [AUTO-TOUR] начало: автовыгрузка текстур обходом сцен (убирается вместе с блоком в bearite_mod.cpp)
+    fun tourActive(): Boolean = File(mapsDir, "_export_tour").exists()
+
+    /** Включает автовыгрузку: при следующем запуске игра сама пройдёт по всем сценам и выгрузит текстуры в пак «original». */
+    fun startTour() {
+        mapsDir.mkdirs()
+        File(mapsDir, "_export_status.txt").delete()
+        File(mapsDir, "_tp_guard").delete()
+        File(mapsDir, "_export_tour").writeText("0\n-1\n")
+        setExport(true)
+    }
+
+    fun stopTour() {
+        File(mapsDir, "_export_tour").delete()
+        File(mapsDir, "_export_status.txt").delete()
+        setExport(false)
+    }
+
+    /** Что пишет мод: номер сцены и число файлов, а в конце «Готово». */
+    fun tourStatus(): String? = try {
+        File(mapsDir, "_export_status.txt").takeIf { it.isFile }?.readText()?.trim()?.ifEmpty { null }
+    } catch (_: Throwable) { null }
+    // [AUTO-TOUR] конец
+
     /** Кладёт пак одним zip в «Загрузки», чтобы править текстуры на телефоне или ПК. Возвращает, куда положили. */
     fun exportZip(id: String): String {
         val dir = File(root, id)

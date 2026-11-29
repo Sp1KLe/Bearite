@@ -115,6 +115,26 @@
                     android:textSize="13sp" />
             </LinearLayout>
 
+            <!-- [AUTO-TOUR] начало -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_pack_tour"
+                style="@style/Widget.Bearite.Button.Dark"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="8dp"
+                android:text="Выгрузить все текстуры сами"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/packs_tour_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:textColor="@color/bear_tan"
+                android:textSize="12sp"
+                android:visibility="gone" />
+            <!-- [AUTO-TOUR] конец -->
+
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btn_pack_export"
                 style="@style/Widget.Bearite.Button.Dark"
