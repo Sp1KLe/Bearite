@@ -5006,7 +5006,8 @@ struct TpState {
     std::map<std::string, uintptr_t> own;                 // запасной путь: готовые текстуры из PNG (gc-handle, 0 = не вышло)
     long long nextScan = 0;
     int burst = 0, replaced = 0, failedN = 0, swapped = 0;
-    int exportedTotal = 0;                                // [AUTO-TOUR]
+    int exportedTotal = 0;
+    int skippedFmt = 0;                                // [AUTO-TOUR]
     std::string scene;
     void *type2d = nullptr, *typeMat = nullptr;
 } g_tp;
@@ -5254,6 +5255,23 @@ void export_tweaks() {
 }
 // [AUTO-TOUR] конец
 
+/** Одноканальные текстуры (шрифтовые атласы TextMeshPro в Alpha8/R8, маски): через RGBA-копию они портятся, буквы превращаются в белые блоки.
+ *  Их не выгружаем и не подменяем. Формат читаем через Texture2D.format (значения TextureFormat). */
+bool tp_single_channel(void* tex, int* fmtOut) {
+    static bool inited = false;
+    static void* getF = nullptr;
+    if (!inited) { inited = true; getF = sc_method(bearite_find_class("UnityEngine", "Texture2D"), "get_format", 0); }
+    if (!getF) return false;
+    void* fv = inv(getF, tex);
+    if (!fv) return false;
+    int f = *(const int*)obj_unbox(fv);
+    if (fmtOut) *fmtOut = f;
+    switch (f) {
+        case 1: case 9: case 15: case 18: case 26: case 41: case 42: case 62: case 63: case 77: return true;   // Alpha8 R16 RHalf RFloat BC4 EAC_R(+signed) RG16 R8 R8_SIGNED
+        default: return false;
+    }
+}
+
 /** Один проход по загруженным текстурам. dump=true: заодно пишет список имён. Возвращает true, если не успели всё (продолжим на следующем тике). */
 bool tp_apply(bool dump, bool exportOn) {
     if (!g_tp.type2d) g_tp.type2d = type_of("UnityEngine", "Texture2D");
@@ -5296,6 +5314,14 @@ bool tp_apply(bool dump, bool exportOn) {
             if (!names.count(nm) || names[nm].first < w) names[nm] = {w, h};
         }
         if (!fresh) continue;
+        {   // одноканальные (шрифты, маски) не трогаем ни при выгрузке, ни при подмене
+            int fmt = 0;
+            if (tp_single_channel(t, &fmt)) {
+                g_tp.done.insert(id);
+                if (++g_tp.skippedFmt <= 8) logf_("текстуры: «%s» одноканальная (формат %d), не трогаю", nm.c_str(), fmt);
+                continue;
+            }
+        }
         if (exportOn && nm != "?" && !nm.empty()) {   // оригинал выгружаем до подмены
             if (FILE* gf = fopen(guard.c_str(), "w")) { fputs(nm.c_str(), gf); fclose(gf); }
             if (tp_export_one(t, nm)) ++exported;
