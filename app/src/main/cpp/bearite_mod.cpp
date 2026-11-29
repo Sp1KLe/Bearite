@@ -5007,6 +5007,7 @@ struct TpState {
     long long nextScan = 0;
     int burst = 0, replaced = 0, failedN = 0, swapped = 0;
     int exportedTotal = 0;
+    int alphaMerged = 0;
     int skippedFmt = 0;                                // [AUTO-TOUR]
     std::string scene;
     void *type2d = nullptr, *typeMat = nullptr;
@@ -5127,10 +5128,44 @@ void tp_materials() {
     }
 }
 
-/** Копия текстуры игры в PNG (полный размер, но не больше cap). Оригинал не трогаем: копируем через RenderTexture, поэтому работает и для закрытых от чтения. */
-void* tp_png_bytes(void* tex, int cap) {
+// Спрайт-атласы на Android бывают в ETC1 с прозрачностью в ОТДЕЛЬНОЙ текстуре (Sprite.associatedAlphaSplitTexture): в самой текстуре альфы нет,
+// и обычная выгрузка даёт чёрный фон. Карта: instance id основной текстуры -> текстура прозрачности (альфа лежит в канале R).
+std::unordered_map<int, void*> g_alphaOf;
+
+void tp_build_alpha_map() {
+    g_alphaOf.clear();
+    static void *typeSprite = nullptr, *getTex = nullptr, *getAlpha = nullptr;
     static bool init = false;
-    static void *getW, *getH, *getTmp, *relTmp, *blit, *setActive, *getActive, *readPx, *encode, *ctor2;
+    if (!init) {
+        init = true;
+        typeSprite = type_of("UnityEngine", "Sprite");
+        void* sk = bearite_find_class("UnityEngine", "Sprite");
+        getTex = sc_method(sk, "get_texture", 0);
+        getAlpha = sc_method(sk, "get_associatedAlphaSplitTexture", 0);
+        logf_("выгрузка текстур: спрайты=%d texture=%d альфа-текстура=%d", typeSprite != 0, getTex != 0, getAlpha != 0);
+    }
+    if (!typeSprite || !getTex || !getAlpha || !F.find_all) return;
+    void* a[1] = {typeSprite};
+    void* arr = inv(F.find_all, nullptr, a);
+    if (!arr) return;
+    uintptr_t n = arr_len(arr);
+    if (n > 60000) n = 60000;
+    for (uintptr_t i = 0; i < n; ++i) {
+        void* sp = *(void**)arr_elem(arr, sizeof(void*), i);
+        if (!sp) continue;
+        void* tx = inv(getTex, sp);
+        if (!tx) continue;
+        int id = inst_id(tx);
+        if (!id || g_alphaOf.count(id)) continue;
+        void* at = inv(getAlpha, sp);
+        if (at) g_alphaOf[id] = at;
+    }
+}
+
+/** Копия текстуры игры в PNG (полный размер, но не больше cap). Оригинал не трогаем: копируем через RenderTexture, поэтому работает и для закрытых от чтения. */
+void* tp_png_bytes(void* tex, int cap, void* alphaTex = nullptr) {
+    static bool init = false;
+    static void *getW, *getH, *getTmp, *getTmp4, *relTmp, *blit, *setActive, *getActive, *readPx, *encode, *ctor2, *getPx, *setPx;
     if (!init) {
         init = true;
         void* texK = bearite_find_class("UnityEngine", "Texture");
@@ -5140,6 +5175,9 @@ void* tp_png_bytes(void* tex, int cap) {
         getW = sc_method(texK, "get_width", 0);
         getH = sc_method(texK, "get_height", 0);
         getTmp = rtK ? find_method_types(rtK, "GetTemporary", {"Int32", "Int32"}) : nullptr;
+        getTmp4 = rtK ? find_method_types(rtK, "GetTemporary", {"Int32", "Int32", "Int32", "RenderTextureFormat"}) : nullptr;   // явно ARGB32: с альфой
+        getPx = F.tex2d ? sc_method(F.tex2d, "GetPixels32", 0) : nullptr;
+        setPx = F.tex2d ? sc_method(F.tex2d, "SetPixels32", 1) : nullptr;
         relTmp = rtK ? find_method_types(rtK, "ReleaseTemporary", {"RenderTexture"}) : nullptr;
         setActive = rtK ? find_method_types(rtK, "set_active", {"RenderTexture"}) : nullptr;
         getActive = sc_method(rtK, "get_active", 0);
@@ -5147,7 +5185,7 @@ void* tp_png_bytes(void* tex, int cap) {
         readPx = F.tex2d ? find_method_types(F.tex2d, "ReadPixels", {"Rect", "Int32", "Int32"}) : nullptr;
         ctor2 = F.tex2d ? find_method_types(F.tex2d, ".ctor", {"Int32", "Int32"}) : nullptr;
         encode = icK ? find_method_types(icK, "EncodeToPNG", {"Texture2D"}) : nullptr;
-        logf_("выгрузка текстур: w=%d h=%d tmp=%d blit=%d read=%d png=%d", getW != 0, getH != 0, getTmp != 0, blit != 0, readPx != 0, encode != 0);
+        logf_("выгрузка текстур: w=%d h=%d tmp=%d tmp4=%d blit=%d read=%d png=%d pix32=%d/%d", getW != 0, getH != 0, getTmp != 0, getTmp4 != 0, blit != 0, readPx != 0, encode != 0, getPx != 0, setPx != 0);
     }
     if (!getW || !getH || !getTmp || !relTmp || !blit || !setActive || !getActive || !readPx || !ctor2 || !encode || !obj_new || !F.tex2d) return nullptr;
     void* wv = inv(getW, tex);
@@ -5156,8 +5194,9 @@ void* tp_png_bytes(void* tex, int cap) {
     int w = *(const int*)obj_unbox(wv), h = *(const int*)obj_unbox(hv);
     if (w < 4 || h < 4) return nullptr;
     int sw = w < cap ? w : cap, sh = h < cap ? h : cap;
-    void* ga[2] = {&sw, &sh};
-    void* rt = inv(getTmp, nullptr, ga);
+    void* rt = nullptr;
+    if (getTmp4) { int dpt = 0, fm = 0; void* g4[4] = {&sw, &sh, &dpt, &fm}; rt = inv(getTmp4, nullptr, g4); }   // RenderTextureFormat.ARGB32 = 0
+    if (!rt) { void* ga[2] = {&sw, &sh}; rt = inv(getTmp, nullptr, ga); }
     if (!rt) return nullptr;
     void* ba[2] = {tex, rt};
     inv(blit, nullptr, ba);
@@ -5175,6 +5214,31 @@ void* tp_png_bytes(void* tex, int cap) {
             int z = 0;
             void* pa[3] = {&rc, &z, &z};
             inv(readPx, t2, pa, &ok);
+            if (ok && alphaTex && getPx && setPx) {   // альфа в отдельной текстуре (канал R): читаем её тем же способом и переносим в A
+                void* ba2[2] = {alphaTex, rt};
+                inv(blit, nullptr, ba2);
+                void* t3 = obj_new(F.tex2d);
+                bool ok3 = false;
+                if (t3) {
+                    void* c3[2] = {&sw, &sh};
+                    inv(ctor2, t3, c3, &ok3);
+                    if (ok3) { void* p3[3] = {&rc, &z, &z}; inv(readPx, t3, p3, &ok3); }
+                }
+                if (ok3) {
+                    void* arrA = inv(getPx, t2);
+                    void* arrB = inv(getPx, t3);
+                    uintptr_t cnt = arrA ? arr_len(arrA) : 0;
+                    if (arrA && arrB && cnt && arr_len(arrB) == cnt) {
+                        uint8_t* da = (uint8_t*)arr_elem(arrA, 4, 0);
+                        const uint8_t* db = (const uint8_t*)arr_elem(arrB, 4, 0);
+                        for (uintptr_t i = 0; i < cnt; ++i) da[i * 4 + 3] = db[i * 4];
+                        void* sp[1] = {arrA};
+                        inv(setPx, t2, sp);
+                        ++g_tp.alphaMerged;
+                    }
+                }
+                if (t3 && F.destroy) { void* d3[1] = {t3}; inv(F.destroy, nullptr, d3); }
+            }
             if (ok) { void* ea[1] = {t2}; bytes = inv(encode, nullptr, ea); }
         }
     }
@@ -5205,7 +5269,8 @@ bool tp_export_one(void* tex, const std::string& nm) {
     if (fn.empty() || fn[0] == '.') return false;
     std::string path = dir + "/" + fn + ".png";
     if (access(path.c_str(), F_OK) == 0) return false;
-    void* bytes = tp_png_bytes(tex, 2048);
+    auto al = g_alphaOf.find(inst_id(tex));
+    void* bytes = tp_png_bytes(tex, 2048, al == g_alphaOf.end() ? nullptr : al->second);
     if (!bytes) return false;
     uintptr_t n = arr_len(bytes);
     if (n < 16 || n > 40000000) return false;
@@ -5276,7 +5341,7 @@ bool tp_single_channel(void* tex, int* fmtOut) {
 bool tp_apply(bool dump, bool exportOn) {
     if (!g_tp.type2d) g_tp.type2d = type_of("UnityEngine", "Texture2D");
     if (!g_tp.type2d || !F.find_all) return false;
-    if (exportOn) export_tweaks();   // [AUTO-TOUR]
+    if (exportOn) { export_tweaks(); tp_build_alpha_map(); }   // [AUTO-TOUR] (карта прозрачности нужна и обычной выгрузке)
     void* a[1] = {g_tp.type2d};
     void* arr = inv(F.find_all, nullptr, a);
     if (!arr) return false;
@@ -5341,6 +5406,7 @@ bool tp_apply(bool dump, bool exportOn) {
     g_tp.replaced += rep;
     g_tp.failedN += fail;
     g_tp.exportedTotal += exported;   // [AUTO-TOUR]
+    if (exported && g_tp.alphaMerged) logf_("выгрузка текстур: у %d текстур прозрачность взята из отдельной текстуры (спрайт-атласы)", g_tp.alphaMerged);
     if (exported) logf_("выгрузка текстур: записано %d новых PNG", exported);
     if (rep || fail) logf_("текстур-паки: заменено %d, не вышло на месте %d (всего %d и %d)", rep, fail, g_tp.replaced, g_tp.failedN);
     if (dump) {
