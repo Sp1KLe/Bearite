@@ -73,6 +73,7 @@ class GameActivity : Activity() {
         BLog.i("GameActivity: старт, pid=${Process.myPid()}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}")
         // маркер «игра идёт»: если он остался после выхода, процесс убили аварийно
         try { File(filesDir, RUNNING_MARKER).writeText(System.currentTimeMillis().toString()) } catch (_: Throwable) {}
+        startSaveWatch()   // диагностика: что игра делает с файлами сохранений
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             BLog.e("необработанное исключение в потоке ${t.name}", e)
             Process.killProcess(Process.myPid())
@@ -479,6 +480,36 @@ class GameActivity : Activity() {
     override fun onStop() { BLog.i("lifecycle: onStop"); callPlayer(listOf("onStop", "stop")); try { sounds.stopAll() } catch (_: Throwable) {}; super.onStop() }
     override fun onResume() { BLog.i("lifecycle: onResume"); super.onResume(); callPlayer("resume") }
     override fun onPause() { BLog.i("lifecycle: onPause"); callPlayer("pause"); super.onPause() }
+
+    private val saveObservers = ArrayList<android.os.FileObserver>()
+
+    /** Диагностика: пишет в лог каждое создание/изменение/удаление/переименование файлов в папках данных, чтобы увидеть, как игра работает с сохранениями. */
+    private fun startSaveWatch() {
+        try {
+            val mask = android.os.FileObserver.CREATE or android.os.FileObserver.DELETE or android.os.FileObserver.MODIFY or
+                android.os.FileObserver.MOVED_FROM or android.os.FileObserver.MOVED_TO or android.os.FileObserver.CLOSE_WRITE
+            val dirs = listOf(filesDir, File(applicationInfo.dataDir, "shared_prefs"), getExternalFilesDir(null)).filterNotNull().filter { it.isDirectory }
+            for (d in dirs) {
+                val o = object : android.os.FileObserver(d.absolutePath, mask) {
+                    override fun onEvent(event: Int, path: String?) {
+                        val n = path ?: return
+                        if (n.startsWith("bearite.log") || n == "game_running" || n.startsWith("_") ) return
+                        val what = when (event and android.os.FileObserver.ALL_EVENTS) {
+                            android.os.FileObserver.CREATE -> "создан"
+                            android.os.FileObserver.DELETE -> "УДАЛЁН"
+                            android.os.FileObserver.MODIFY -> "изменён"
+                            android.os.FileObserver.CLOSE_WRITE -> "записан"
+                            android.os.FileObserver.MOVED_FROM -> "переименован из"
+                            android.os.FileObserver.MOVED_TO -> "переименован в"
+                            else -> "событие $event"
+                        }
+                        if (n.endsWith(".sba") || n.contains("playerprefs") || n.contains("save", ignoreCase = true)) BLog.i("файлы: $what ${d.name}/$n")
+                    }
+                }
+                o.startWatching(); saveObservers.add(o)
+            }
+        } catch (t: Throwable) { BLog.e("наблюдение за файлами не запустилось", t) }
+    }
 
     override fun onDestroy() {
         try { sounds.stop() } catch (_: Throwable) {}
