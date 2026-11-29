@@ -38,6 +38,25 @@ class SaveImport(private val act: AppCompatActivity) {
         }
     }
 
+    /** Диагностика: где игра на самом деле держит сохранения. Пишет в лог все файлы данных лаунчера (внутренние и Android/data), кроме кэшей и текстур. */
+    fun logDataLayout() {
+        val skip = setOf("cache", "code_cache", "texturepacks", "scene_tex", "lib", "no_backup", "app_webview", "mods")
+        val out = ArrayList<String>()
+        fun go(dir: File, base: File, depth: Int) {
+            if (depth > 6 || out.size >= 150) return
+            val kids = try { dir.listFiles() } catch (_: Throwable) { null } ?: return
+            for (f in kids.sortedBy { it.name }) {
+                if (f.isDirectory) { if (f.name !in skip) go(f, base, depth + 1) }
+                else out.add(f.relativeTo(base).path + " (" + f.length() + ", " + SimpleDateFormat("dd.MM HH:mm", Locale.US).format(Date(f.lastModified())) + ")")
+            }
+        }
+        val bases = listOfNotNull(File(act.applicationInfo.dataDir), act.getExternalFilesDir(null)).distinctBy { it.absolutePath }
+        for (b in bases) {
+            out.clear(); go(b, b, 0)
+            BLog.i("файлы данных [${b.absolutePath}] (${out.size}): " + out.joinToString("; "))
+        }
+    }
+
     private fun nameOf(uri: Uri): String {
         try {
             act.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->

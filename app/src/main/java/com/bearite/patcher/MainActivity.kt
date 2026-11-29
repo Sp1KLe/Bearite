@@ -230,6 +230,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         checkPreviousCrash()
         refreshAll()
+        Thread { try { saves.logDataLayout() } catch (_: Throwable) {} }.start()   // диагностика: где лежат сохранения игры
     }
 
     /** Если после прошлого запуска остался маркер, игра завершилась аварийно: снимаем logcat. */
