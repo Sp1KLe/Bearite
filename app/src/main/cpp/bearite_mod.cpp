@@ -5431,13 +5431,13 @@ void tp_tick(long long now) {
         exportOn = access((g_mapsDir + "/_export_textures").c_str(), F_OK) == 0;
     }
     if (!g_tp.on && !dump && !exportOn) return;
-    if (g_scene != g_tp.scene) { g_tp.scene = g_scene; g_tp.burst = 0; g_tp.nextScan = now + 1500; }
+    if (g_scene != g_tp.scene) { g_tp.scene = g_scene; g_tp.burst = 0; g_tp.nextScan = now; }   // сразу, без паузы: иначе на секунду видны оригинальные текстуры
     if (now < g_tp.nextScan && !dump) return;
-    static const int gaps[3] = {2500, 6000, 20000};
+    static const int gaps[6] = {150, 300, 600, 1500, 4000, 15000};
     bool more = tp_apply(dump, exportOn);
     if (dump) dump = false;
-    if (more) g_tp.nextScan = now + (exportOn ? 100 : 500);
-    else { g_tp.nextScan = now + (g_tp.burst < 3 ? gaps[g_tp.burst] : (exportOn ? 8000 : 30000)); ++g_tp.burst; }
+    if (more) g_tp.nextScan = now + (exportOn ? 100 : 150);
+    else { g_tp.nextScan = now + (g_tp.burst < 6 ? gaps[g_tp.burst] : (exportOn ? 8000 : 30000)); ++g_tp.burst; }
     if (g_tp.on) tp_materials();
 }
 
