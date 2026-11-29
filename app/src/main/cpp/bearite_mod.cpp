@@ -5215,10 +5215,50 @@ bool tp_export_one(void* tex, const std::string& nm) {
     return true;
 }
 
+// [AUTO-TOUR] начало. На время выгрузки отключаем то, что прячет от игры невидимое: потоковые mip-уровни текстур (иначе выгружаются
+// мелкие копии «пока не видно») и occlusion culling камер. Включается только пока лежит maps/_export_textures; в обычной игре ничего не меняется.
+void export_tweaks() {
+    static bool statics = false;
+    if (!statics) {
+        statics = true;
+        void* qk = bearite_find_class("UnityEngine", "QualitySettings");
+        void* tk = bearite_find_class("UnityEngine", "Texture");
+        void* m1 = sc_method(qk, "set_streamingMipmapsActive", 1);
+        void* m2 = sc_method(tk, "set_streamingTextureForceLoadAll", 1);
+        bool off = false, on = true;
+        if (m1) { void* a[1] = {&off}; inv(m1, nullptr, a); }
+        if (m2) { void* a[1] = {&on}; inv(m2, nullptr, a); }
+        logf_("выгрузка текстур: потоковые mip-уровни выключены=%d, полная загрузка=%d", m1 != nullptr, m2 != nullptr);
+    }
+    static void *typeCam = nullptr, *setOcc = nullptr;
+    static bool camInit = false;
+    if (!camInit) {
+        camInit = true;
+        typeCam = type_of("UnityEngine", "Camera");
+        setOcc = sc_method(bearite_find_class("UnityEngine", "Camera"), "set_useOcclusionCulling", 1);
+        logf_("выгрузка текстур: occlusion culling камер %s", (typeCam && setOcc) ? "выключаю" : "недоступен");
+    }
+    if (!typeCam || !setOcc || !F.find_all) return;
+    void* ta[1] = {typeCam};
+    void* arr = inv(F.find_all, nullptr, ta);
+    if (!arr) return;
+    uintptr_t n = arr_len(arr);
+    if (n > 64) n = 64;
+    bool off = false;
+    for (uintptr_t i = 0; i < n; ++i) {
+        void* cam = *(void**)arr_elem(arr, sizeof(void*), i);
+        if (!cam) continue;
+        void* a[1] = {&off};
+        inv(setOcc, cam, a);
+    }
+}
+// [AUTO-TOUR] конец
+
 /** Один проход по загруженным текстурам. dump=true: заодно пишет список имён. Возвращает true, если не успели всё (продолжим на следующем тике). */
 bool tp_apply(bool dump, bool exportOn) {
     if (!g_tp.type2d) g_tp.type2d = type_of("UnityEngine", "Texture2D");
     if (!g_tp.type2d || !F.find_all) return false;
+    if (exportOn) export_tweaks();   // [AUTO-TOUR]
     void* a[1] = {g_tp.type2d};
     void* arr = inv(F.find_all, nullptr, a);
     if (!arr) return false;
