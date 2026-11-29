@@ -80,6 +80,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.nav_exit).setOnClickListener { finishAffinity() }
         findViewById<MaterialButton>(R.id.btn_play).setOnClickListener { play() }
         findViewById<MaterialButton>(R.id.btn_load_save).setOnClickListener { pickSave.launch(arrayOf("*/*")) }
+        findViewById<MaterialButton>(R.id.btn_manage_saves).setOnClickListener { saves.manage() }
         // ник для мультиплеера: тот же, что в чате (prefs «chat», ключ «nick»)
         val nickField = findViewById<com.google.android.material.textfield.TextInputEditText>(R.id.edit_nick)
         val chatPrefs = getSharedPreferences("chat", Context.MODE_PRIVATE)
