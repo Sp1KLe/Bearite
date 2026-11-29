@@ -312,6 +312,7 @@ class MainActivity : AppCompatActivity() {
         val game = Game.find(packageManager) ?: return
         BLog.i("запуск из лаунчера, пакет ${game.pkg}")
         mods.writeConfig()
+        SaveImport.syncDropped(this)   // файл .sba, положенный вручную через проводник, встаёт на место настоящего сохранения
         packs.writeConfig()
         packs.requestNames()   // мод обновит список текстур игры (для кнопки «Скопировать список текстур игры»)
         // ник с главной страницы: мод читает его из maps/_nick и ставит перед подключением к Photon

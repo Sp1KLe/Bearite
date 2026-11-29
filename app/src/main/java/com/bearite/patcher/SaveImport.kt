@@ -1,32 +1,59 @@
 package com.bearite.patcher
 
+import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * Загрузка сохранения .sba с телефона: файл выбирается в проводнике и кладётся в папку сохранений игры.
  * Игра работает внутри лаунчера, поэтому её данные лежат в папках лаунчера (внутренней и в Android/data/.../files).
- * Файл копируется в com.bearite.patcher/files под своим именем; прежний файл с таким именем сохраняется рядом как .bak.
+ * Игра читает сохранение только под СВОИМ именем и из СВОЕЙ папки, поэтому файл не просто кладётся рядом:
+ * если настоящий файл игры уже есть (в любой из двух папок), его содержимое заменяется; если ещё нет, файл пишется в обе папки.
  */
 class SaveImport(private val act: AppCompatActivity) {
 
-    private fun roots(): List<File> = listOfNotNull(act.getExternalFilesDir(null), act.filesDir).distinctBy { it.absolutePath }   // сначала видимая в проводнике Android/data/…/files
+    companion object {
+        /** Сначала видимая в проводнике Android/data/…/files, потом внутренняя папка лаунчера. */
+        private fun rootsOf(ctx: Context): List<File> = listOfNotNull(ctx.getExternalFilesDir(null), ctx.filesDir).distinctBy { it.absolutePath }
 
-    private fun walk(dir: File, depth: Int, out: MutableList<File>, all: Boolean) {
-        if (depth > 5 || out.size > 400) return
-        val kids = try { dir.listFiles() } catch (_: Throwable) { null } ?: return
-        for (f in kids) {
-            if (f.isDirectory) { if (f.name != "maps" && f.name != "cache") walk(f, depth + 1, out, all) }
-            else if (all || f.name.endsWith(".sba", ignoreCase = true)) out.add(f)
+        private fun walk(dir: File, depth: Int, out: MutableList<File>, all: Boolean) {
+            if (depth > 5 || out.size > 400) return
+            val kids = try { dir.listFiles() } catch (_: Throwable) { null } ?: return
+            for (f in kids) {
+                if (f.isDirectory) { if (f.name != "maps" && f.name != "cache") walk(f, depth + 1, out, all) }
+                else if (all || f.name.endsWith(".sba", ignoreCase = true)) out.add(f)
+            }
+        }
+
+        /**
+         * Файл .sba, положенный вручную через проводник в Android/data/…/files, игра не увидит, если её настоящее сохранение лежит
+         * во внутренней папке лаунчера. Перед запуском игры такой файл (если он новее) переносится на место настоящего.
+         */
+        fun syncDropped(ctx: Context) {
+            try {
+                val ext = ctx.getExternalFilesDir(null) ?: return
+                val int = ctx.filesDir
+                if (ext.absolutePath == int.absolutePath) return
+                val dropped = ext.listFiles { f -> f.isFile && f.name.endsWith(".sba", ignoreCase = true) } ?: return
+                if (dropped.isEmpty()) return
+                val inner = ArrayList<File>(); walk(int, 0, inner, false)
+                for (f in dropped) {
+                    val twin = inner.firstOrNull { it.name.equals(f.name, ignoreCase = true) } ?: continue
+                    if (f.length() == 0L || f.lastModified() <= twin.lastModified()) continue
+                    val data = f.readBytes()
+                    if (twin.readBytes().contentEquals(data)) continue
+                    twin.writeBytes(data)
+                    BLog.i("сохранение: файл из проводника ${f.absolutePath} перенесён на место ${twin.absolutePath}, ${data.size} байт")
+                }
+            } catch (t: Throwable) { BLog.e("сохранение: перенос файла из проводника не удался", t) }
         }
     }
+
+    private fun roots(): List<File> = rootsOf(act)
 
     private fun existing(): List<File> { val l = ArrayList<File>(); for (r in roots()) walk(r, 0, l, false); return l }
 
@@ -62,21 +89,34 @@ class SaveImport(private val act: AppCompatActivity) {
         } else choose(name, data)
     }
 
-    /** Папка данных игры, как её видно в проводнике: Android/data/com.bearite.patcher/files. */
-    private fun dataDir(): File = act.getExternalFilesDir(null) ?: act.filesDir
-
-    /** Файл копируется в папку игры как есть: то же имя, то же расширение, существующий файл заменяется. */
+    /**
+     * Куда писать: 1) настоящие файлы игры с тем же именем (в обеих папках); 2) иначе самый свежий настоящий файл игры
+     * (игра читает его только под своим именем); 3) иначе файла ещё нет: пишем под именем выбранного файла в обе папки.
+     */
     private fun choose(name: String, data: ByteArray) {
         val safe = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "save.sba" }
-        val target = File(dataDir(), safe)
+        val have = existing().sortedByDescending { it.lastModified() }
+        val same = have.filter { it.name.equals(safe, ignoreCase = true) }
+        val replacing = have.isNotEmpty()
+        val targets = when {
+            same.isNotEmpty() -> same
+            have.isNotEmpty() -> listOf(have.first())
+            else -> roots().map { File(it, safe) }
+        }
         try {
-            target.parentFile?.mkdirs()
-            target.writeBytes(data)
-            if (target.length() != data.size.toLong()) throw java.io.IOException("размер записанного файла не совпал")
-            BLog.i("сохранение: скопировано в ${target.absolutePath}, ${data.size} байт")
-            AlertDialog.Builder(act).setTitle("Сохранение загружено")
-                .setMessage("Файл скопирован:\n${target.absolutePath}\n\nЗапусти игру и открой слот сохранения.")
-                .setPositiveButton("Ок", null).show()
+            for (t in targets) {
+                t.parentFile?.mkdirs()
+                t.writeBytes(data)
+                if (t.length() != data.size.toLong()) throw java.io.IOException("размер записанного файла не совпал: ${t.name}")
+                BLog.i("сохранение: записано ${t.absolutePath}, ${data.size} байт (${if (replacing) "заменён файл игры" else "файла игры ещё не было"})")
+            }
+            val msg = buildString {
+                append(if (replacing) "Сохранение игры заменено:" else "Файл записан (в игре ещё не было сохранения):").append("\n")
+                append(targets.joinToString("\n") { it.absolutePath })
+                if (!replacing) append("\n\nЕсли игра не увидит файл, запусти её, создай любое сохранение, выйди и загрузи файл ещё раз: он встанет под настоящее имя.")
+                else append("\n\nЗапусти игру и открой слот сохранения.")
+            }
+            AlertDialog.Builder(act).setTitle("Сохранение загружено").setMessage(msg).setPositiveButton("Ок", null).show()
         } catch (t: Throwable) {
             BLog.e("сохранение: не записалось", t)
             toast("Не получилось записать: ${t.message}")
