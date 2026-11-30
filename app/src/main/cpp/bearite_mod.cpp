@@ -5447,6 +5447,123 @@ void tp_tick(long long now) {
     if (g_tp.on) tp_materials();
 }
 
+// [BTN-ICONS] Иконки вместо букв «A» и «B» на экранных кнопках. Буквы в игре — текст (TextMeshPro), а не картинки, поэтому подменой текстуры их не заменить:
+// текст выключаем, а поверх кнопки кладём RawImage с картинкой из текстур-пака. Работает, только если в включённом паке есть файлы bearite_btn_a.png / bearite_btn_b.png.
+struct BtnIcons {
+    long long next = 0;
+    bool disabled = false, guardSet = false, init = false;
+    std::unordered_set<int> done, logged;
+    void *tRaw = nullptr, *setTex = nullptr, *setRaycast = nullptr, *setParent2 = nullptr, *setEnabled = nullptr;
+    void *setAMin = nullptr, *setAMax = nullptr, *setOMin = nullptr, *setOMax = nullptr, *scrW = nullptr, *scrH = nullptr, *addC = nullptr;
+} g_bi;
+
+void btn_icons_tick(long long now) {
+    if (g_bi.disabled || now < g_bi.next) return;
+    g_bi.next = now + 1000;
+    if (!g_tp.on) return;
+    bool hasA = g_tp.files.count("bearite_btn_a") != 0, hasB = g_tp.files.count("bearite_btn_b") != 0;
+    if (!hasA && !hasB) return;
+    pm_init();
+    std::string guard = g_mapsDir + "/_btn_guard";
+    if (!g_bi.guardSet) {
+        if (access(guard.c_str(), F_OK) == 0) { g_bi.disabled = true; logf_("иконки кнопок: прошлый запуск упал на этом шаге, функция выключена (удали maps/_btn_guard, чтобы включить)"); return; }
+        if (FILE* f = fopen(guard.c_str(), "w")) { fputs("1", f); fclose(f); }
+        g_bi.guardSet = true;
+    }
+    if (!g_bi.init) {
+        g_bi.init = true;
+        g_bi.tRaw = type_of("UnityEngine.UI", "RawImage");
+        void* kRaw = bearite_find_class("UnityEngine.UI", "RawImage");
+        g_bi.setTex = kRaw ? bearite_il2.class_get_method_from_name(kRaw, "set_texture", 1) : nullptr;
+        g_bi.setRaycast = sc_method(bearite_find_class("UnityEngine.UI", "Graphic"), "set_raycastTarget", 1);
+        void* trk = bearite_find_class("UnityEngine", "Transform");
+        g_bi.setParent2 = trk ? find_method_types(trk, "SetParent", {"Transform", "Boolean"}) : nullptr;
+        g_bi.setEnabled = sc_method(bearite_find_class("UnityEngine", "Behaviour"), "set_enabled", 1);
+        void* rtk = bearite_find_class("UnityEngine", "RectTransform");
+        g_bi.setAMin = sc_method(rtk, "set_anchorMin", 1);
+        g_bi.setAMax = sc_method(rtk, "set_anchorMax", 1);
+        g_bi.setOMin = sc_method(rtk, "set_offsetMin", 1);
+        g_bi.setOMax = sc_method(rtk, "set_offsetMax", 1);
+        void* scK = bearite_find_class("UnityEngine", "Screen");
+        g_bi.scrW = sc_method(scK, "get_width", 0);
+        g_bi.scrH = sc_method(scK, "get_height", 0);
+        void* gk = goClass_();
+        g_bi.addC = gk ? find_method_p0(gk, "AddComponent", 1, "Type") : nullptr;
+        logf_("иконки кнопок: RawImage=%d texture=%d raycast=%d parent=%d enabled=%d anchors=%d/%d/%d/%d экран=%d/%d add=%d", g_bi.tRaw != 0, g_bi.setTex != 0, g_bi.setRaycast != 0, g_bi.setParent2 != 0,
+              g_bi.setEnabled != 0, g_bi.setAMin != 0, g_bi.setAMax != 0, g_bi.setOMin != 0, g_bi.setOMax != 0, g_bi.scrW != 0, g_bi.scrH != 0, g_bi.addC != 0);
+    }
+    bool ready = g_bi.tRaw && g_bi.setTex && g_bi.setParent2 && g_bi.setEnabled && g_bi.setAMin && g_bi.setAMax && g_bi.setOMin && g_bi.setOMax && g_bi.scrW && g_bi.scrH && g_bi.addC &&
+                 F.go_ctor_str && F.go_transform && F.get_transform && F.get_parent && F.get_position && F.get_gameobject && goClass_() && obj_new;
+    if (!ready) { unlink(guard.c_str()); g_bi.disabled = true; logf_("иконки кнопок: нужных методов нет, функция выключена"); return; }
+    void* sw = inv(g_bi.scrW, nullptr); void* sh = inv(g_bi.scrH, nullptr);
+    if (!sw || !sh) return;
+    float W = (float)*(const int*)obj_unbox(sw), H = (float)*(const int*)obj_unbox(sh);
+    for (int kind = 0; kind < 2; ++kind) {
+        void* type = kind == 0 ? PM.tTmp : PM.tText;
+        void* getter = kind == 0 ? PM.getTmp : PM.getText;
+        if (!type || !getter) continue;
+        void* arr = find_objects(type);
+        if (!arr) continue;
+        uintptr_t n = arr_len(arr);
+        if (n > 3000) n = 3000;
+        for (uintptr_t i = 0; i < n; ++i) {
+            void* c = *(void**)arr_elem(arr, sizeof(void*), i);
+            if (!c) continue;
+            std::string t = utf8(inv(getter, c));
+            while (!t.empty() && (t.back() == ' ' || t.back() == '\n')) t.pop_back();
+            if (t != "A" && t != "B") continue;
+            int id = inst_id(c);
+            if (g_bi.done.count(id)) continue;
+            void* tr = inv(F.get_transform, c);
+            void* pv = tr ? inv(F.get_position, tr) : nullptr;
+            if (!pv) continue;
+            float pos[3]; memcpy(pos, obj_unbox(pv), sizeof pos);
+            void* par = inv(F.get_parent, tr);
+            void* cgo = inv(F.get_gameobject, c);
+            if (g_bi.logged.insert(id).second && g_bi.logged.size() <= 24) {
+                std::string chain;
+                void* q = tr;
+                for (int d = 0; d < 6 && q; ++d) { void* g = inv(F.get_gameobject, q); chain += (g ? name_of(g) : std::string("?")) + "<"; q = inv(F.get_parent, q); }
+                logf_("иконки кнопок: текст «%s» позиция %.0f,%.0f (экран %.0fx%.0f) цепочка %s", t.c_str(), pos[0], pos[1], W, H, chain.c_str());
+            }
+            // экранные кнопки A/B стоят справа внизу; позиция в пикселях (Screen Space Overlay), иначе не трогаем
+            if (!(pos[0] > W * 0.5f && pos[0] <= W + 1.f && pos[1] < H * 0.7f && pos[1] >= 0.f)) continue;
+            if (!par || !cgo) continue;
+            std::string key = t == "A" ? "bearite_btn_a" : "bearite_btn_b";
+            void* tex = (t == "A" ? hasA : hasB) ? tp_own_texture(key) : nullptr;
+            if (!tex) continue;
+            void* ngo = obj_new(goClass_());
+            bool ok = false;
+            void* na[1] = {bearite_il2.string_new("Bearite/btnIcon")};
+            inv(F.go_ctor_str, ngo, na, &ok);
+            if (!ok) continue;
+            void* ra[1] = {g_bi.tRaw};
+            void* raw = inv(g_bi.addC, ngo, ra);
+            if (!raw) continue;
+            void* ntr = inv(F.go_transform, ngo);
+            if (!ntr) continue;
+            uint8_t keep = 0; void* sp[2] = {par, &keep};
+            inv(g_bi.setParent2, ntr, sp);
+            float amin[2] = {0.2f, 0.2f}, amax[2] = {0.8f, 0.8f}, zero[2] = {0.f, 0.f};
+            void* rtr = inv(F.get_transform, raw);
+            if (rtr) {
+                void* a1[1] = {amin}; inv(g_bi.setAMin, rtr, a1);
+                void* a2[1] = {amax}; inv(g_bi.setAMax, rtr, a2);
+                void* a3[1] = {zero}; inv(g_bi.setOMin, rtr, a3);
+                void* a4[1] = {zero}; inv(g_bi.setOMax, rtr, a4);
+            }
+            void* ta[1] = {tex}; inv(g_bi.setTex, raw, ta);
+            if (g_bi.setRaycast) { uint8_t off = 0; void* ba[1] = {&off}; inv(g_bi.setRaycast, raw, ba); }
+            uint8_t off2 = 0; void* ea[1] = {&off2}; inv(g_bi.setEnabled, c, ea);   // буква прячется, иконка поверх
+            g_bi.done.insert(id);
+            logf_("иконки кнопок: «%s» заменена иконкой", t.c_str());
+        }
+    }
+    unlink(guard.c_str());   // дошли до конца без падения
+    g_bi.guardSet = false;
+}
+// [BTN-ICONS] конец
+
 // [AUTO-TOUR] начало. Автовыгрузка текстур обходом сцен без участия игрока. Убирается целиком: этот блок, вызов tour_tick() в update(),
 // поле exportedTotal в TpState и кнопка в лаунчере (TexturePacks.startTour/stopTour/tourStatus, btn_pack_tour в page_mods.xml).
 // Лаунчер кладёт maps/_export_tour (строка 1 = следующая сцена по порядку сборки, строка 2 = сцена, которую грузили, -1 = никакая) и
@@ -5632,6 +5749,7 @@ void update() {
         }
     }
     try { tp_tick(now); } catch (...) {}
+    try { btn_icons_tick(now); } catch (...) {}   // [BTN-ICONS]
     try { tour_tick(now); } catch (...) {}   // [AUTO-TOUR]
     if (slow) { try { nick_tick(); } catch (...) {} }
     if (g_dirty && g_engineOk) {
