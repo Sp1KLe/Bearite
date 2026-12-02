@@ -5005,6 +5005,8 @@ struct TpState {
     std::map<int, std::string> failed;                    // подменить на месте не вышло: instance id -> имя
     std::map<std::string, uintptr_t> own;                 // запасной путь: готовые текстуры из PNG (gc-handle, 0 = не вышло)
     long long nextScan = 0;
+    bool loading = false;                                  // идёт загрузка уровня/сцены: подменяем всё сразу, без ограничений по времени кадра
+    long long loadStart = 0, loadUntil = 0;
     int burst = 0, replaced = 0, failedN = 0, swapped = 0;
     int exportedTotal = 0;
     int alphaMerged = 0;
@@ -5380,7 +5382,7 @@ bool tp_apply(bool dump, bool exportOn) {
     std::string guard = g_mapsDir + "/_tp_guard";
     long long t0 = now_ms();
     int rep = 0, fail = 0, exported = 0;
-    bool more = false, bulk = false;   // bulk: текстур много (загрузка сцены) — делаем всё за один проход, это одна пауза при загрузке вместо россыпи подтормаживаний в игре
+    bool more = false, bulk = g_tp.loading && !exportOn;   // bulk: текстур много (загрузка сцены) — делаем всё за один проход, это одна пауза при загрузке вместо россыпи подтормаживаний в игре
     for (uintptr_t i = 0; i < n; ++i) {
         void* t = *(void**)arr_elem(arr, sizeof(void*), i);
         if (!t) continue;
@@ -5453,12 +5455,16 @@ void tp_tick(long long now) {
         exportOn = access((g_mapsDir + "/_export_textures").c_str(), F_OK) == 0;
     }
     if (!g_tp.on && !dump && !exportOn) return;
-    if (g_scene != g_tp.scene) { g_tp.scene = g_scene; g_tp.burst = 0; g_tp.nextScan = now; }   // сразу, без паузы: иначе на секунду видны оригинальные текстуры
+    if (g_scene != g_tp.scene) { g_tp.scene = g_scene; g_tp.burst = 0; g_tp.nextScan = now; g_tp.loadStart = now; g_tp.loadUntil = now + 4000; }   // сразу, без паузы: иначе на секунду видны оригинальные текстуры
     if (now < g_tp.nextScan && !dump) return;
     static const int gaps[6] = {150, 300, 600, 1500, 4000, 15000};
+    g_tp.loading = now < g_tp.loadUntil;   // режим загрузки: пока игра грузит уровень (экран загрузки), подмена идёт без пауз между проходами
+    int before = g_tp.replaced + g_tp.failedN;
     bool more = tp_apply(dump, exportOn);
     if (dump) dump = false;
+    if (g_tp.loading && g_tp.replaced + g_tp.failedN > before) g_tp.loadUntil = std::min(now + 2500, g_tp.loadStart + 30000);   // пока подгружаются новые текстуры, загрузка продолжается
     if (more) g_tp.nextScan = now + (exportOn ? 100 : 50);
+    else if (g_tp.loading) g_tp.nextScan = now + 100;
     else { g_tp.nextScan = now + (g_tp.burst < 6 ? gaps[g_tp.burst] : (exportOn ? 8000 : 30000)); ++g_tp.burst; }
     if (g_tp.on) tp_materials();
 }
@@ -6017,6 +6023,7 @@ void (*o_load_level)(void*, const void*) = nullptr;
  *  а движок откроет в нём мир, как только сцена сменится. */
 void h_load_level(void* self, const void* mi) {
     try {
+        { long long t = now_ms(); g_tp.loadStart = t; g_tp.loadUntil = t + 12000; g_tp.nextScan = t; g_tp.burst = 0; }   // начало загрузки уровня: текстуры подменяем, пока идёт экран загрузки
         void* go = self && F.get_gameobject ? inv(F.get_gameobject, self) : nullptr;
         void* tr = go && F.go_transform ? inv(F.go_transform, go) : nullptr;
         void* root = tr && F.get_root ? inv(F.get_root, tr) : nullptr;
