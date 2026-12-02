@@ -5005,6 +5005,7 @@ struct TpState {
     std::map<int, std::string> failed;                    // подменить на месте не вышло: instance id -> имя
     std::map<std::string, uintptr_t> own;                 // запасной путь: готовые текстуры из PNG (gc-handle, 0 = не вышло)
     long long nextScan = 0;
+    bool levelLoad = false;                                // загрузка именно уровня (через LevelEntrance.LoadLevel): тогда держим экран загрузки
     bool loading = false;                                  // идёт загрузка уровня/сцены: подменяем всё сразу, без ограничений по времени кадра
     long long loadStart = 0, loadUntil = 0;
     int burst = 0, replaced = 0, failedN = 0, swapped = 0;
@@ -5446,6 +5447,70 @@ bool tp_apply(bool dump, bool exportOn) {
 }
 
 /** Вызывается из update() раз в ~500 мс. После смены сцены проходим несколько раз (текстуры подгружаются не сразу), потом редко. */
+// [LOAD-HOLD] Экран «Загрузка уровня» держим на экране, пока лаунчер подменяет текстуры нового уровня (режим загрузки). Как только игра его прячет,
+// включаем обратно; когда подмена закончилась — выключаем. Экран ищем по надписи «Загрузка уровня» (Loading level) и ближайшему родителю с «load» в имени.
+struct LoadHold {
+    void* go = nullptr;
+    bool forced = false, sawActive = false, logged = false;
+    long long nextSearch = 0;
+    std::unordered_set<int> seen;
+} g_lh;
+
+void load_hold_tick(long long now) {
+    if (!g_tp.on) return;
+    bool loading = g_tp.levelLoad && now < g_tp.loadUntil;
+    if (!loading) {
+        if (g_lh.go && g_lh.forced && F.set_active) { uint8_t off = 0; void* a[1] = {&off}; bool ok = false; inv(F.set_active, g_lh.go, a, &ok); logf_("экран загрузки: подмена закончилась, отпускаю"); }
+        g_lh.forced = false; g_lh.sawActive = false; g_lh.logged = false;
+        if (now >= g_tp.loadUntil) g_tp.levelLoad = false;
+        return;
+    }
+    if (!F.get_active || !F.set_active) return;
+    if (!g_lh.go) {
+        if (now < g_lh.nextSearch) return;
+        g_lh.nextSearch = now + 150;
+        pm_init();
+        if (!PM.tTmp || !PM.getTmp) return;
+        void* arr = find_objects(PM.tTmp);
+        if (!arr) return;
+        uintptr_t n = arr_len(arr);
+        if (n > 4000) n = 4000;
+        for (uintptr_t i = 0; i < n && !g_lh.go; ++i) {
+            void* c = *(void**)arr_elem(arr, sizeof(void*), i);
+            if (!c) continue;
+            int id = inst_id(c);
+            if (g_lh.seen.count(id)) continue;
+            std::string t = utf8(inv(PM.getTmp, c));
+            if (t.find("Загрузка уровня") == std::string::npos && t.find("Loading level") == std::string::npos) { g_lh.seen.insert(id); continue; }
+            std::string chain;
+            void* q = F.get_transform ? inv(F.get_transform, c) : nullptr;
+            void* pick = nullptr;
+            for (int d = 0; d < 8 && q; ++d) {
+                void* g = F.get_gameobject ? inv(F.get_gameobject, q) : nullptr;
+                std::string nm = g ? name_of(g) : std::string("?");
+                chain += nm + "<";
+                std::string low = nm; for (char& ch : low) ch = (char)tolower((unsigned char)ch);
+                if (!pick && g && low.find("load") != std::string::npos) pick = g;
+                q = F.get_parent ? inv(F.get_parent, q) : nullptr;
+            }
+            logf_("экран загрузки: найдена надпись «%s», цепочка %s, держу: %s", t.substr(0, 40).c_str(), chain.c_str(), pick ? name_of(pick).c_str() : "нет (имя без load)");
+            if (pick) g_lh.go = pick; else g_lh.seen.insert(id);
+        }
+        return;
+    }
+    bool ok = true;
+    void* av = inv(F.get_active, g_lh.go, nullptr, &ok);
+    if (!ok || !av) { g_lh.go = nullptr; g_lh.forced = false; return; }   // объект уничтожен — ищем заново
+    bool active = *(const uint8_t*)obj_unbox(av) != 0;
+    if (active) { g_lh.sawActive = true; return; }
+    if (g_lh.sawActive && !g_lh.forced) {   // игра спрятала экран загрузки раньше времени — возвращаем
+        uint8_t on = 1; void* a[1] = {&on}; bool ok2 = false;
+        inv(F.set_active, g_lh.go, a, &ok2);
+        if (ok2) { g_lh.forced = true; if (!g_lh.logged) { g_lh.logged = true; logf_("экран загрузки: игра его спрятала, держу, пока заменяются текстуры"); } }
+    }
+}
+// [LOAD-HOLD] конец
+
 void tp_tick(long long now) {
     static long long flagAt = 0;
     static bool dump = false, exportOn = false;
@@ -5772,6 +5837,7 @@ void update() {
     }
     try { tp_tick(now); } catch (...) {}
     try { btn_icons_tick(now); } catch (...) {}   // [BTN-ICONS]
+    try { load_hold_tick(now); } catch (...) {}   // [LOAD-HOLD]
     try { tour_tick(now); } catch (...) {}   // [AUTO-TOUR]
     if (slow) { try { nick_tick(); } catch (...) {} }
     if (g_dirty && g_engineOk) {
@@ -6023,7 +6089,7 @@ void (*o_load_level)(void*, const void*) = nullptr;
  *  а движок откроет в нём мир, как только сцена сменится. */
 void h_load_level(void* self, const void* mi) {
     try {
-        { long long t = now_ms(); g_tp.loadStart = t; g_tp.loadUntil = t + 12000; g_tp.nextScan = t; g_tp.burst = 0; }   // начало загрузки уровня: текстуры подменяем, пока идёт экран загрузки
+        { long long t = now_ms(); g_tp.loadStart = t; g_tp.loadUntil = t + 12000; g_tp.nextScan = t; g_tp.burst = 0; g_tp.levelLoad = true; }   // начало загрузки уровня: текстуры подменяем, пока идёт экран загрузки
         void* go = self && F.get_gameobject ? inv(F.get_gameobject, self) : nullptr;
         void* tr = go && F.go_transform ? inv(F.go_transform, go) : nullptr;
         void* root = tr && F.get_root ? inv(F.get_root, tr) : nullptr;
