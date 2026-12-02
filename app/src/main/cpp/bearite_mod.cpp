@@ -5421,7 +5421,7 @@ bool tp_apply(bool dump, bool exportOn) {
             }
         }
         g_tp.done.insert(id);
-        if (!dump && now_ms() - t0 > (exportOn ? 25 : 30)) { more = true; break; }   // не держим кадр дольше ~30 мс, остальное на следующем тике
+        if (!dump && now_ms() - t0 > (exportOn ? 25 : 12)) { more = true; break; }   // не держим кадр дольше ~12 мс (раньше 30: давало просадки FPS), остальное на следующем тике
     }
     if (g_tp.on || exportOn) unlink(guard.c_str());
     g_tp.replaced += rep;
@@ -5457,7 +5457,7 @@ void tp_tick(long long now) {
     static const int gaps[6] = {150, 300, 600, 1500, 4000, 15000};
     bool more = tp_apply(dump, exportOn);
     if (dump) dump = false;
-    if (more) g_tp.nextScan = now + (exportOn ? 100 : 150);
+    if (more) g_tp.nextScan = now + (exportOn ? 100 : 50);
     else { g_tp.nextScan = now + (g_tp.burst < 6 ? gaps[g_tp.burst] : (exportOn ? 8000 : 30000)); ++g_tp.burst; }
     if (g_tp.on) tp_materials();
 }
@@ -5467,18 +5467,14 @@ void tp_tick(long long now) {
 struct BtnIcons {
     long long next = 0;
     bool disabled = false, guardSet = false, init = false;
-    int burst = 0;
-    decltype(g_scene) scene{};
-    std::unordered_set<int> done, logged;
+    std::unordered_set<int> done, logged, seen;   // seen: надписи, которые уже смотрели и они не «A»/«B»
     void *tRaw = nullptr, *setTex = nullptr, *setRaycast = nullptr, *setParent2 = nullptr, *setEnabled = nullptr;
     void *setAMin = nullptr, *setAMax = nullptr, *setOMin = nullptr, *setOMax = nullptr, *scrW = nullptr, *scrH = nullptr, *addC = nullptr;
 } g_bi;
 
 void btn_icons_tick(long long now) {
     if (g_bi.disabled || now < g_bi.next) return;
-    if (g_scene != g_bi.scene) { g_bi.scene = g_scene; g_bi.burst = 0; }
-    g_bi.next = now + (g_bi.burst < 8 ? 1000 : 15000);   // после смены сцены ищем кнопки секунду-другую, потом редко: поиск по всем надписям не бесплатный
-    ++g_bi.burst;
+    g_bi.next = now + 1000;   // сцены в игре сменяются и без нашего сигнала (уровни, возврат в хаб), поэтому смотрим раз в секунду; дёшево, т.к. уже просмотренные надписи пропускаем
     if (!g_tp.on) return;
     bool hasA = g_tp.files.count("bearite_btn_a") != 0, hasB = g_tp.files.count("bearite_btn_b") != 0;
     if (!hasA && !hasB) return;
@@ -5528,11 +5524,11 @@ void btn_icons_tick(long long now) {
         for (uintptr_t i = 0; i < n; ++i) {
             void* c = *(void**)arr_elem(arr, sizeof(void*), i);
             if (!c) continue;
+            int id = inst_id(c);
+            if (g_bi.done.count(id) || g_bi.seen.count(id)) continue;
             std::string t = utf8(inv(getter, c));
             while (!t.empty() && (t.back() == ' ' || t.back() == '\n')) t.pop_back();
-            if (t != "A" && t != "B") continue;
-            int id = inst_id(c);
-            if (g_bi.done.count(id)) continue;
+            if (t != "A" && t != "B") { g_bi.seen.insert(id); continue; }
             void* tr = inv(F.get_transform, c);
             void* pv = tr ? inv(F.get_position, tr) : nullptr;
             if (!pv) continue;
@@ -5546,7 +5542,7 @@ void btn_icons_tick(long long now) {
                 logf_("иконки кнопок: текст «%s» позиция %.0f,%.0f (экран %.0fx%.0f) цепочка %s", t.c_str(), pos[0], pos[1], W, H, chain.c_str());
             }
             // экранные кнопки A/B стоят справа внизу; позиция в пикселях (Screen Space Overlay), иначе не трогаем
-            if (!(pos[0] > W * 0.5f && pos[0] <= W + 1.f && pos[1] < H * 0.7f && pos[1] >= 0.f)) continue;
+            if (!(pos[0] > W * 0.5f && pos[0] <= W + 1.f && pos[1] < H * 0.7f && pos[1] >= 0.f)) { g_bi.seen.insert(id); continue; }
             if (!par || !cgo) continue;
             std::string key = t == "A" ? "bearite_btn_a" : "bearite_btn_b";
             void* tex = (t == "A" ? hasA : hasB) ? tp_own_texture(key) : nullptr;
