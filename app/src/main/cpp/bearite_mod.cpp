@@ -5070,16 +5070,31 @@ void tp_init() {
 /** Загружает PNG в существующую Texture2D (размер и пиксели заменяются). */
 bool tp_load_png(void* tex, const std::string& path) {
     static bool inited = false;
-    static void* m = nullptr;
-    if (!inited) { inited = true; m = F.image_conv ? find_method_types(F.image_conv, "LoadImage", {"Texture2D", "Byte[]"}) : nullptr; }
-    if (!m || !tex) return false;
+    static void *m = nullptr, *m3 = nullptr, *isRead = nullptr;
+    if (!inited) {
+        inited = true;
+        m = F.image_conv ? find_method_types(F.image_conv, "LoadImage", {"Texture2D", "Byte[]"}) : nullptr;
+        m3 = F.image_conv ? find_method_types(F.image_conv, "LoadImage", {"Texture2D", "Byte[]", "Boolean"}) : nullptr;   // markNonReadable
+        isRead = sc_method(bearite_find_class("UnityEngine", "Texture"), "get_isReadable", 0);
+        logf_("текстур-паки: LoadImage с отказом от копии в памяти=%d, isReadable=%d", m3 != nullptr, isRead != nullptr);
+    }
+    if ((!m && !m3) || !tex) return false;
     std::vector<unsigned char> png;
     if (!read_file(path, png)) return false;
     void* arr = byte_array(png.data(), png.size());
     if (!arr) return false;
-    void* a[2] = {tex, arr};
     bool ok = false;
-    void* r = inv(m, nullptr, a, &ok);
+    void* r = nullptr;
+    if (m3 && isRead) {
+        // Раньше LoadImage делал каждую текстуру читаемой: в памяти оставалась лишняя несжатая копия (вдвое больше). Теперь читаемость остаётся как была у оригинала.
+        void* rv = inv(isRead, tex);
+        uint8_t nonRead = (rv && *(const uint8_t*)obj_unbox(rv)) ? 0 : 1;
+        void* a3[3] = {tex, arr, &nonRead};
+        r = inv(m3, nullptr, a3, &ok);
+    } else {
+        void* a[2] = {tex, arr};
+        r = inv(m, nullptr, a, &ok);
+    }
     return ok && r && *(const uint8_t*)obj_unbox(r) != 0;
 }
 
@@ -5414,7 +5429,7 @@ bool tp_apply(bool dump, bool exportOn) {
     g_tp.exportedTotal += exported;   // [AUTO-TOUR]
     if (exported && g_tp.alphaMerged) logf_("выгрузка текстур: у %d текстур прозрачность взята из отдельной текстуры (спрайт-атласы)", g_tp.alphaMerged);
     if (exported) logf_("выгрузка текстур: записано %d новых PNG", exported);
-    if (rep || fail) logf_("текстур-паки: заменено %d, не вышло на месте %d (всего %d и %d)", rep, fail, g_tp.replaced, g_tp.failedN);
+    if (rep || fail) logf_("текстур-паки: заменено %d, не вышло на месте %d (всего %d и %d), проход %lld мс", rep, fail, g_tp.replaced, g_tp.failedN, now_ms() - t0);
     if (dump) {
         FILE* fp = fopen((g_mapsDir + "/texture_names.txt").c_str(), "w");
         if (fp) {
@@ -5452,6 +5467,8 @@ void tp_tick(long long now) {
 struct BtnIcons {
     long long next = 0;
     bool disabled = false, guardSet = false, init = false;
+    int burst = 0;
+    decltype(g_scene) scene{};
     std::unordered_set<int> done, logged;
     void *tRaw = nullptr, *setTex = nullptr, *setRaycast = nullptr, *setParent2 = nullptr, *setEnabled = nullptr;
     void *setAMin = nullptr, *setAMax = nullptr, *setOMin = nullptr, *setOMax = nullptr, *scrW = nullptr, *scrH = nullptr, *addC = nullptr;
@@ -5459,7 +5476,9 @@ struct BtnIcons {
 
 void btn_icons_tick(long long now) {
     if (g_bi.disabled || now < g_bi.next) return;
-    g_bi.next = now + 1000;
+    if (g_scene != g_bi.scene) { g_bi.scene = g_scene; g_bi.burst = 0; }
+    g_bi.next = now + (g_bi.burst < 8 ? 1000 : 15000);   // после смены сцены ищем кнопки секунду-другую, потом редко: поиск по всем надписям не бесплатный
+    ++g_bi.burst;
     if (!g_tp.on) return;
     bool hasA = g_tp.files.count("bearite_btn_a") != 0, hasB = g_tp.files.count("bearite_btn_b") != 0;
     if (!hasA && !hasB) return;
