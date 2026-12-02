@@ -237,6 +237,45 @@ void resolve_symoffs() {
     }
 }
 
+/** Разведка экрана загрузки: имена классов игры про загрузку/переходы и методы самых похожих. Нужна, чтобы вызывать оригинальный экран загрузки игры. */
+void scan_loading_screen() {
+    auto img_count = sym<size_t (*)(void*)>("il2cpp_image_get_class_count");
+    auto img_class = sym<void* (*)(void*, size_t)>("il2cpp_image_get_class");
+    auto cls_ns = sym<const char* (*)(void*)>("il2cpp_class_get_namespace");
+    auto asm_image = sym<void* (*)(void*)>("il2cpp_assembly_get_image");
+    auto img_name = sym<const char* (*)(void*)>("il2cpp_image_get_name");
+    auto dom_get = sym<void* (*)()>("il2cpp_domain_get");
+    auto dom_asms = sym<void** (*)(void*, size_t*)>("il2cpp_domain_get_assemblies");
+    if (!img_count || !img_class || !cls_ns || !dom_get || !dom_asms || !asm_image) return;
+    size_t na = 0;
+    void** asms = dom_asms(dom_get(), &na);
+    std::string names;
+    std::vector<std::pair<std::string, std::string>> top;
+    for (size_t i = 0; i < na && asms; ++i) {
+        void* img = asm_image(asms[i]);
+        const char* iname = img ? (img_name ? img_name(img) : "?") : nullptr;
+        if (!iname || strstr(iname, "Assembly-CSharp") == nullptr) continue;
+        size_t n = img_count(img);
+        for (size_t c = 0; c < n; ++c) {
+            void* k = img_class(img, c);
+            const char* nm = k ? class_name(k) : nullptr;
+            if (!nm || strchr(nm, '<') || strchr(nm, '/')) continue;
+            std::string low = nm;
+            for (char& ch : low) ch = (char)tolower((unsigned char)ch);
+            if (low.find("load") == std::string::npos && low.find("transition") == std::string::npos && low.find("curtain") == std::string::npos &&
+                low.find("fade") == std::string::npos && low.find("scenechang") == std::string::npos && low.find("splash") == std::string::npos) continue;
+            std::string ns = cls_ns(k) ? cls_ns(k) : "";
+            names += (ns.empty() ? "" : ns + ".") + nm + " ";
+            if (top.size() < 8 && (low.find("loading") != std::string::npos || low.find("loader") != std::string::npos || low.find("transition") != std::string::npos || low.find("curtain") != std::string::npos))
+                top.push_back({ns, nm});
+        }
+    }
+    size_t pos = 0;
+    int part = 0;
+    do { logf_("классы про загрузку%s: %s", part ? " (продолжение)" : "", names.substr(pos, 300).c_str()); pos += 300; ++part; } while (pos < names.size() && part < 10);
+    for (auto& t : top) dump_class(t.first.c_str(), t.second.c_str());
+}
+
 /** Разведка: классы игры, в имени которых есть слова про уровни, запуск, переходы, окна. Пишет в лог методы и поля. */
 void scan_classes() {
     auto img_count = sym<size_t (*)(void*)>("il2cpp_image_get_class_count");
@@ -6261,6 +6300,7 @@ extern "C" __attribute__((visibility("default"))) void bearite_mod_init(const Be
         int rc = bearite_hook_method(A, ID, "Photon.Pun", "PhotonNetwork", "ConnectUsingSettings", 0, (void*)h_connect_settings, (void**)&o_connect_settings);
         logf_("Photon: перехват ConnectUsingSettings: %s", rc == 0 ? "готово" : "не вышло");
     }
+    scan_loading_screen();   // [LOAD-HOLD] какие классы отвечают за экран загрузки
     dump_class("Photon.Pun", "PhotonServerSettings");
     dump_class("Photon.Realtime", "AppSettings");
     dump_class("Photon.Realtime", "RoomOptions");
