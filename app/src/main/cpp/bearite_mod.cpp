@@ -5380,7 +5380,7 @@ bool tp_apply(bool dump, bool exportOn) {
     std::string guard = g_mapsDir + "/_tp_guard";
     long long t0 = now_ms();
     int rep = 0, fail = 0, exported = 0;
-    bool more = false;
+    bool more = false, bulk = false;   // bulk: текстур много (загрузка сцены) — делаем всё за один проход, это одна пауза при загрузке вместо россыпи подтормаживаний в игре
     for (uintptr_t i = 0; i < n; ++i) {
         void* t = *(void**)arr_elem(arr, sizeof(void*), i);
         if (!t) continue;
@@ -5421,7 +5421,8 @@ bool tp_apply(bool dump, bool exportOn) {
             }
         }
         g_tp.done.insert(id);
-        if (!dump && now_ms() - t0 > (exportOn ? 25 : 12)) { more = true; break; }   // не держим кадр дольше ~12 мс (раньше 30: давало просадки FPS), остальное на следующем тике
+        if (!bulk && rep + fail >= 6 && !exportOn) bulk = true;
+        if (!dump && !bulk && now_ms() - t0 > (exportOn ? 25 : 12)) { more = true; break; }   // мало текстур — подмена по чуть-чуть (до ~12 мс за кадр)
     }
     if (g_tp.on || exportOn) unlink(guard.c_str());
     g_tp.replaced += rep;
