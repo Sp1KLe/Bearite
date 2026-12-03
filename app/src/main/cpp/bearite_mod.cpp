@@ -5113,13 +5113,20 @@ void tp_init() {
 /** Загружает PNG в существующую Texture2D (размер и пиксели заменяются). */
 bool tp_load_png(void* tex, const std::string& path) {
     static bool inited = false;
-    static void *m = nullptr, *m3 = nullptr, *isRead = nullptr;
+    static void *m = nullptr, *m3 = nullptr, *isRead = nullptr, *cmp = nullptr, *apply2 = nullptr, *getFmt = nullptr, *getW2 = nullptr, *getH2 = nullptr;
+    static bool compressOk = true;
+    static int compLogged = 0, compFail = 0, compDone = 0;
     if (!inited) {
         inited = true;
         m = F.image_conv ? find_method_types(F.image_conv, "LoadImage", {"Texture2D", "Byte[]"}) : nullptr;
         m3 = F.image_conv ? find_method_types(F.image_conv, "LoadImage", {"Texture2D", "Byte[]", "Boolean"}) : nullptr;   // markNonReadable
         isRead = sc_method(bearite_find_class("UnityEngine", "Texture"), "get_isReadable", 0);
-        logf_("текстур-паки: LoadImage с отказом от копии в памяти=%d, isReadable=%d", m3 != nullptr, isRead != nullptr);
+        cmp = F.tex2d ? sc_method(F.tex2d, "Compress", 1) : nullptr;
+        apply2 = F.tex2d ? find_method_types(F.tex2d, "Apply", {"Boolean", "Boolean"}) : nullptr;
+        getFmt = F.tex2d ? sc_method(F.tex2d, "get_format", 0) : nullptr;
+        getW2 = sc_method(bearite_find_class("UnityEngine", "Texture"), "get_width", 0);
+        getH2 = sc_method(bearite_find_class("UnityEngine", "Texture"), "get_height", 0);
+        logf_("текстур-паки: LoadImage с отказом от копии в памяти=%d, isReadable=%d, пересжатие: Compress=%d Apply=%d format=%d", m3 != nullptr, isRead != nullptr, cmp != nullptr, apply2 != nullptr, getFmt != nullptr);
     }
     if ((!m && !m3) || !tex) return false;
     std::vector<unsigned char> png;
@@ -5128,17 +5135,45 @@ bool tp_load_png(void* tex, const std::string& path) {
     if (!arr) return false;
     bool ok = false;
     void* r = nullptr;
+    bool origReadable = true;
+    bool wantComp = compressOk && cmp && apply2 && getFmt && getW2 && getH2;
     if (m3 && isRead) {
         // Раньше LoadImage делал каждую текстуру читаемой: в памяти оставалась лишняя несжатая копия (вдвое больше). Теперь читаемость остаётся как была у оригинала.
         void* rv = inv(isRead, tex);
-        uint8_t nonRead = (rv && *(const uint8_t*)obj_unbox(rv)) ? 0 : 1;
+        origReadable = rv && *(const uint8_t*)obj_unbox(rv);
+        uint8_t nonRead = (origReadable || wantComp) ? 0 : 1;   // для пересжатия текстура на время должна быть читаемой
         void* a3[3] = {tex, arr, &nonRead};
         r = inv(m3, nullptr, a3, &ok);
     } else {
         void* a[2] = {tex, arr};
         r = inv(m, nullptr, a, &ok);
+        wantComp = false;
     }
-    return ok && r && *(const uint8_t*)obj_unbox(r) != 0;
+    bool loaded = ok && r && *(const uint8_t*)obj_unbox(r) != 0;
+    if (loaded && wantComp) {
+        // PNG из пака становится несжатой RGBA32 (в 4–8 раз больше памяти, чем сжатый оригинал) — отсюда лаги в игре. Сжимаем обратно, пока идёт загрузка.
+        void* wv = inv(getW2, tex); void* hv = inv(getH2, tex);
+        int w = wv ? *(const int*)obj_unbox(wv) : 0, h = hv ? *(const int*)obj_unbox(hv) : 0;
+        if (w >= 32 && h >= 32 && (w % 4) == 0 && (h % 4) == 0) {
+            long long t0 = now_ms();
+            void* f0v = inv(getFmt, tex);
+            int f0 = f0v ? *(const int*)obj_unbox(f0v) : -1;
+            uint8_t hq = 0; void* ca[1] = {&hq};
+            bool okc = false;
+            inv(cmp, tex, ca, &okc);
+            void* f1v = inv(getFmt, tex);
+            int f1 = f1v ? *(const int*)obj_unbox(f1v) : -1;
+            bool compressed = okc && ((f1 >= 10 && f1 <= 12) || (f1 >= 28 && f1 <= 33) || (f1 >= 34 && f1 <= 47) || (f1 >= 48 && f1 <= 59));
+            uint8_t up = 0, noRead = origReadable ? 0 : 1;
+            void* aa[2] = {&up, &noRead};
+            bool oka = false;
+            inv(apply2, tex, aa, &oka);
+            if (compLogged < 6) { ++compLogged; logf_("текстур-паки: пересжатие %dx%d: формат %d -> %d (%s), %lld мс", w, h, f0, f1, compressed ? "сжата" : "не вышло", now_ms() - t0); }
+            if (compressed) { ++compDone; compFail = 0; }
+            else if (++compFail >= 4) { compressOk = false; logf_("текстур-паки: пересжатие не работает на этом устройстве, выключаю (сжато успешно: %d)", compDone); }
+        }
+    }
+    return loaded;
 }
 
 /** Запасной путь: новая Texture2D из PNG, живёт всю игру. */
