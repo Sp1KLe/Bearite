@@ -5044,7 +5044,8 @@ struct TpState {
     std::map<int, std::string> failed;                    // подменить на месте не вышло: instance id -> имя
     std::map<std::string, uintptr_t> own;                 // запасной путь: готовые текстуры из PNG (gc-handle, 0 = не вышло)
     long long nextScan = 0;
-    bool levelLoad = false;                                // загрузка именно уровня (через LevelEntrance.LoadLevel): тогда держим экран загрузки
+    bool levelLoad = false;
+    long long lastRepAt = 0;                               // когда в последний раз что-то подменили
     bool loading = false;                                  // идёт загрузка уровня/сцены: подменяем всё сразу, без ограничений по времени кадра
     long long loadStart = 0, loadUntil = 0;
     int burst = 0, replaced = 0, failedN = 0, swapped = 0;
@@ -5486,67 +5487,37 @@ bool tp_apply(bool dump, bool exportOn) {
 }
 
 /** Вызывается из update() раз в ~500 мс. После смены сцены проходим несколько раз (текстуры подгружаются не сразу), потом редко. */
-// [LOAD-HOLD] Экран «Загрузка уровня» держим на экране, пока лаунчер подменяет текстуры нового уровня (режим загрузки). Как только игра его прячет,
-// включаем обратно; когда подмена закончилась — выключаем. Экран ищем по надписи «Загрузка уровня» (Loading level) и ближайшему родителю с «load» в имени.
-struct LoadHold {
-    void* go = nullptr;
-    bool forced = false, sawActive = false, logged = false;
-    long long nextSearch = 0;
-    std::unordered_set<int> seen;
-} g_lh;
+// [LOAD-HOLD] Экран «Загрузка уровня» игры живёт в LevelLoader (объект «Level Transition»): когда сцена загружена, игра вызывает LevelLoader.OnLevelLoadedAndAdDisplayed,
+// и экран плавно закрывается. Этот вызов откладываем, пока лаунчер подменяет текстуры нового уровня, и потом делаем его сами — игра закрывает свой же экран как обычно.
+// Страховка: перед вызовом оригинала пишем maps/_ready_guard; если игра упала внутри, на следующем запуске перехват не ставится.
+void (*o_lvl_ready)(void*, const void*) = nullptr;
+struct ReadyHold { void* self = nullptr; const void* mi = nullptr; bool holding = false; long long since = 0; } g_rh;
 
-void load_hold_tick(long long now) {
-    if (!g_tp.on) return;
-    bool loading = g_tp.levelLoad && now < g_tp.loadUntil;
-    if (!loading) {
-        if (g_lh.go && g_lh.forced && F.set_active) { uint8_t off = 0; void* a[1] = {&off}; bool ok = false; inv(F.set_active, g_lh.go, a, &ok); logf_("экран загрузки: подмена закончилась, отпускаю"); }
-        g_lh.forced = false; g_lh.sawActive = false; g_lh.logged = false;
-        if (now >= g_tp.loadUntil) g_tp.levelLoad = false;
+void lvl_ready_call(void* self, const void* mi) {
+    std::string gp = g_mapsDir + "/_ready_guard";
+    if (FILE* f = fopen(gp.c_str(), "w")) { fputs("1", f); fclose(f); }
+    if (o_lvl_ready) o_lvl_ready(self, mi);
+    unlink(gp.c_str());
+}
+
+void h_lvl_ready(void* self, const void* mi) {
+    long long now = now_ms();
+    if (g_tp.on && !g_rh.holding && (now < g_tp.loadUntil || now - g_tp.lastRepAt < 1000)) {
+        g_rh.self = self; g_rh.mi = mi; g_rh.holding = true; g_rh.since = now;
+        logf_("экран загрузки: игра хочет его закрыть, жду, пока заменятся текстуры нового уровня");
         return;
     }
-    if (!F.get_active || !F.set_active) return;
-    if (!g_lh.go) {
-        if (now < g_lh.nextSearch) return;
-        g_lh.nextSearch = now + 150;
-        pm_init();
-        if (!PM.tTmp || !PM.getTmp) return;
-        void* arr = find_objects(PM.tTmp);
-        if (!arr) return;
-        uintptr_t n = arr_len(arr);
-        if (n > 4000) n = 4000;
-        for (uintptr_t i = 0; i < n && !g_lh.go; ++i) {
-            void* c = *(void**)arr_elem(arr, sizeof(void*), i);
-            if (!c) continue;
-            int id = inst_id(c);
-            if (g_lh.seen.count(id)) continue;
-            std::string t = utf8(inv(PM.getTmp, c));
-            if (t.find("Загрузка уровня") == std::string::npos && t.find("Loading level") == std::string::npos) { g_lh.seen.insert(id); continue; }
-            std::string chain;
-            void* q = F.get_transform ? inv(F.get_transform, c) : nullptr;
-            void* pick = nullptr;
-            for (int d = 0; d < 8 && q; ++d) {
-                void* g = F.get_gameobject ? inv(F.get_gameobject, q) : nullptr;
-                std::string nm = g ? name_of(g) : std::string("?");
-                chain += nm + "<";
-                std::string low = nm; for (char& ch : low) ch = (char)tolower((unsigned char)ch);
-                if (!pick && g && low.find("load") != std::string::npos) pick = g;
-                q = F.get_parent ? inv(F.get_parent, q) : nullptr;
-            }
-            logf_("экран загрузки: найдена надпись «%s», цепочка %s, держу: %s", t.substr(0, 40).c_str(), chain.c_str(), pick ? name_of(pick).c_str() : "нет (имя без load)");
-            if (pick) g_lh.go = pick; else g_lh.seen.insert(id);
-        }
-        return;
-    }
-    bool ok = true;
-    void* av = inv(F.get_active, g_lh.go, nullptr, &ok);
-    if (!ok || !av) { g_lh.go = nullptr; g_lh.forced = false; return; }   // объект уничтожен — ищем заново
-    bool active = *(const uint8_t*)obj_unbox(av) != 0;
-    if (active) { g_lh.sawActive = true; return; }
-    if (g_lh.sawActive && !g_lh.forced) {   // игра спрятала экран загрузки раньше времени — возвращаем
-        uint8_t on = 1; void* a[1] = {&on}; bool ok2 = false;
-        inv(F.set_active, g_lh.go, a, &ok2);
-        if (ok2) { g_lh.forced = true; if (!g_lh.logged) { g_lh.logged = true; logf_("экран загрузки: игра его спрятала, держу, пока заменяются текстуры"); } }
-    }
+    lvl_ready_call(self, mi);
+}
+
+void level_ready_tick(long long now) {
+    if (!g_rh.holding) return;
+    bool quiet = now - g_tp.lastRepAt > 800;   // 0,8 с ни одной новой подмены
+    bool timeout = now - g_rh.since > 12000;
+    if (!(timeout || (quiet && now - g_rh.since > 300))) return;
+    g_rh.holding = false;
+    logf_("экран загрузки: закрываю (%s), ждал %lld мс", timeout ? "по времени" : "текстуры заменены", now - g_rh.since);
+    try { lvl_ready_call(g_rh.self, g_rh.mi); } catch (...) {}
 }
 // [LOAD-HOLD] конец
 
@@ -5566,6 +5537,7 @@ void tp_tick(long long now) {
     int before = g_tp.replaced + g_tp.failedN;
     bool more = tp_apply(dump, exportOn);
     if (dump) dump = false;
+    if (g_tp.replaced + g_tp.failedN > before) g_tp.lastRepAt = now;
     if (g_tp.loading && g_tp.replaced + g_tp.failedN > before) g_tp.loadUntil = std::min(now + 2500, g_tp.loadStart + 30000);   // пока подгружаются новые текстуры, загрузка продолжается
     if (more) g_tp.nextScan = now + (exportOn ? 100 : 50);
     else if (g_tp.loading) g_tp.nextScan = now + 100;
@@ -5876,7 +5848,7 @@ void update() {
     }
     try { tp_tick(now); } catch (...) {}
     try { btn_icons_tick(now); } catch (...) {}   // [BTN-ICONS]
-    try { load_hold_tick(now); } catch (...) {}   // [LOAD-HOLD]
+    try { level_ready_tick(now); } catch (...) {}   // [LOAD-HOLD]
     try { tour_tick(now); } catch (...) {}   // [AUTO-TOUR]
     if (slow) { try { nick_tick(); } catch (...) {} }
     if (g_dirty && g_engineOk) {
@@ -6275,6 +6247,14 @@ extern "C" __attribute__((visibility("default"))) void bearite_mod_init(const Be
     {
         int rc = bearite_hook_method(A, ID, "", "LevelEntrance", "LoadLevel", 0, (void*)h_load_level, (void**)&o_load_level);
         if (rc != 0) logf_("перехват запуска уровня платформой: не вышло (%d)", rc);
+    }
+    {   // [LOAD-HOLD] конец загрузки уровня: откладываем, пока подменяются текстуры
+        std::string gp = g_mapsDir + "/_ready_guard";
+        if (access(gp.c_str(), F_OK) == 0) logf_("перехват конца загрузки уровня: прошлый раз игра упала на нём, не ставлю (удали maps/_ready_guard, чтобы вернуть)");
+        else {
+            int rc = bearite_hook_method(A, ID, "", "LevelLoader", "OnLevelLoadedAndAdDisplayed", 0, (void*)h_lvl_ready, (void**)&o_lvl_ready);
+            logf_("перехват конца загрузки уровня: %s", rc == 0 ? "готово" : "не вышло");
+        }
     }
     // StudioUI.OnEnable не перехватываем: у него первая команда — ветвление, ARM-перехватчик такое не переносит, а Dobby роняет игру
     {
