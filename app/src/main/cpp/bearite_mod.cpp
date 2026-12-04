@@ -5041,10 +5041,13 @@ struct TpState {
     bool on = false;
     std::unordered_map<std::string, std::string> files;  // имя маленькими буквами -> путь к PNG
     std::unordered_set<int> done;                         // instance id текстур, которые уже обработали
+    struct Sig { int fmt, w, h, reverts; };
+    std::unordered_map<int, Sig> sig;                      // что было у текстуры сразу после подмены: если потом другое — игра перезагрузила оригинал, подменяем заново
     std::map<int, std::string> failed;                    // подменить на месте не вышло: instance id -> имя
     std::map<std::string, uintptr_t> own;                 // запасной путь: готовые текстуры из PNG (gc-handle, 0 = не вышло)
     long long nextScan = 0;
     bool levelLoad = false;
+    int revertedN = 0;
     long long lastRepAt = 0;                               // когда в последний раз что-то подменили
     bool loading = false;                                  // идёт загрузка уровня/сцены: подменяем всё сразу, без ограничений по времени кадра
     long long loadStart = 0, loadUntil = 0;
@@ -5136,7 +5139,7 @@ bool tp_load_png(void* tex, const std::string& path) {
     bool ok = false;
     void* r = nullptr;
     bool origReadable = true;
-    bool wantComp = compressOk && cmp && apply2 && getFmt && getW2 && getH2;
+    bool wantComp = false;   // пересжатие (Texture2D.Compress) на этом устройстве не работает: формат остаётся ARGB32 — убрано
     if (m3 && isRead) {
         // Раньше LoadImage делал каждую текстуру читаемой: в памяти оставалась лишняя несжатая копия (вдвое больше). Теперь читаемость остаётся как была у оригинала.
         void* rv = inv(isRead, tex);
@@ -5150,29 +5153,6 @@ bool tp_load_png(void* tex, const std::string& path) {
         wantComp = false;
     }
     bool loaded = ok && r && *(const uint8_t*)obj_unbox(r) != 0;
-    if (loaded && wantComp) {
-        // PNG из пака становится несжатой RGBA32 (в 4–8 раз больше памяти, чем сжатый оригинал) — отсюда лаги в игре. Сжимаем обратно, пока идёт загрузка.
-        void* wv = inv(getW2, tex); void* hv = inv(getH2, tex);
-        int w = wv ? *(const int*)obj_unbox(wv) : 0, h = hv ? *(const int*)obj_unbox(hv) : 0;
-        if (w >= 32 && h >= 32 && (w % 4) == 0 && (h % 4) == 0) {
-            long long t0 = now_ms();
-            void* f0v = inv(getFmt, tex);
-            int f0 = f0v ? *(const int*)obj_unbox(f0v) : -1;
-            uint8_t hq = 0; void* ca[1] = {&hq};
-            bool okc = false;
-            inv(cmp, tex, ca, &okc);
-            void* f1v = inv(getFmt, tex);
-            int f1 = f1v ? *(const int*)obj_unbox(f1v) : -1;
-            bool compressed = okc && ((f1 >= 10 && f1 <= 12) || (f1 >= 28 && f1 <= 33) || (f1 >= 34 && f1 <= 47) || (f1 >= 48 && f1 <= 59));
-            uint8_t up = 0, noRead = origReadable ? 0 : 1;
-            void* aa[2] = {&up, &noRead};
-            bool oka = false;
-            inv(apply2, tex, aa, &oka);
-            if (compLogged < 6) { ++compLogged; logf_("текстур-паки: пересжатие %dx%d: формат %d -> %d (%s), %lld мс", w, h, f0, f1, compressed ? "сжата" : "не вышло", now_ms() - t0); }
-            if (compressed) { ++compDone; compFail = 0; }
-            else if (++compFail >= 4) { compressOk = false; logf_("текстур-паки: пересжатие не работает на этом устройстве, выключаю (сжато успешно: %d)", compDone); }
-        }
-    }
     return loaded;
 }
 
@@ -5437,6 +5417,23 @@ bool tp_single_channel(void* tex, int* fmtOut) {
 }
 
 /** Один проход по загруженным текстурам. dump=true: заодно пишет список имён. Возвращает true, если не успели всё (продолжим на следующем тике). */
+bool tp_sig(void* t, int* fmt, int* w, int* h) {
+    static void *gf = nullptr, *gw = nullptr, *gh = nullptr;
+    static bool init = false;
+    if (!init) {
+        init = true;
+        gf = F.tex2d ? sc_method(F.tex2d, "get_format", 0) : nullptr;
+        void* texK = bearite_find_class("UnityEngine", "Texture");
+        gw = sc_method(texK, "get_width", 0);
+        gh = sc_method(texK, "get_height", 0);
+    }
+    if (!gf || !gw || !gh) return false;
+    void* fv = inv(gf, t); void* wv = inv(gw, t); void* hv = inv(gh, t);
+    if (!fv || !wv || !hv) return false;
+    *fmt = *(const int*)obj_unbox(fv); *w = *(const int*)obj_unbox(wv); *h = *(const int*)obj_unbox(hv);
+    return true;
+}
+
 bool tp_apply(bool dump, bool exportOn) {
     if (!g_tp.type2d) g_tp.type2d = type_of("UnityEngine", "Texture2D");
     if (!g_tp.type2d || !F.find_all) return false;
@@ -5465,6 +5462,18 @@ bool tp_apply(bool dump, bool exportOn) {
         int id = inst_id(t);
         if (!id) continue;
         bool fresh = g_tp.done.find(id) == g_tp.done.end();
+        if (!fresh && !dump && g_tp.on && !exportOn) {   // уже подменённая: проверяем, не вернула ли игра оригинал (формат/размер изменились)
+            auto sg = g_tp.sig.find(id);
+            if (sg != g_tp.sig.end() && sg->second.reverts < 6) {
+                int f2, w2, h2;
+                if (tp_sig(t, &f2, &w2, &h2) && (f2 != sg->second.fmt || w2 != sg->second.w || h2 != sg->second.h)) {
+                    ++sg->second.reverts;
+                    g_tp.done.erase(id);
+                    fresh = true;
+                    if (++g_tp.revertedN <= 10) logf_("текстур-паки: игра вернула оригинал текстуры (формат %d->%d, %dx%d->%dx%d), подменяю заново", sg->second.fmt, f2, sg->second.w, sg->second.h, w2, h2);
+                }
+            }
+        }
         if (!fresh && !dump) continue;
         std::string nm = name_of(t);
         if (dump && nm != "?" && !nm.empty()) {
@@ -5494,7 +5503,11 @@ bool tp_apply(bool dump, bool exportOn) {
             auto it = g_tp.files.find(tp_lower(nm));
             if (it != g_tp.files.end()) {
                 if (FILE* gf = fopen(guard.c_str(), "w")) { fputs(nm.c_str(), gf); fclose(gf); }
-                if (tp_load_png(t, it->second)) ++rep;
+                if (tp_load_png(t, it->second)) {
+                    ++rep;
+                    int f2, w2, h2;
+                    if (tp_sig(t, &f2, &w2, &h2)) { auto& sg = g_tp.sig[id]; int rv = sg.reverts; sg = {f2, w2, h2, rv}; }
+                }
                 else { g_tp.failed[id] = nm; ++fail; }
             }
         }
@@ -5576,7 +5589,7 @@ void tp_tick(long long now) {
     if (g_tp.loading && g_tp.replaced + g_tp.failedN > before) g_tp.loadUntil = std::min(now + 2500, g_tp.loadStart + 30000);   // пока подгружаются новые текстуры, загрузка продолжается
     if (more) g_tp.nextScan = now + (exportOn ? 100 : 50);
     else if (g_tp.loading) g_tp.nextScan = now + 100;
-    else { g_tp.nextScan = now + (g_tp.burst < 6 ? gaps[g_tp.burst] : (exportOn ? 8000 : 30000)); ++g_tp.burst; }
+    else { g_tp.nextScan = now + (g_tp.burst < 6 ? gaps[g_tp.burst] : (exportOn ? 8000 : 6000)); ++g_tp.burst; }
     if (g_tp.on) tp_materials();
 }
 
