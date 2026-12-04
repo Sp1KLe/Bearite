@@ -5797,7 +5797,7 @@ void tour_tick(long long now) {
         g_tour.useNames = g_tour.count <= 0 || !g_tour.getPath;
         if (g_tour.useNames) {   // у игры нет API списка сцен (вырезан): идём по именам, известным из логов; чужих имён Unity просто не найдёт
             g_tour.names = {"hub", "hive", "backrooms", "level_1", "level_2", "level_3", "level_4", "level_5", "level_6", "level_7", "level_8", "level_9", "level_10",
-                            "level_11", "level_12", "level_13", "level_14", "level_15", "level_16", "level_17", "level_18", "level_19", "level_20", "save_select"};
+                            "level_11", "level_12", "level_13", "level_14", "level_15", "level_16", "level_17", "level_18", "level_19", "level_20", "save_select", "credits"};
             g_tour.count = (int)g_tour.names.size();
             logf_("автовыгрузка текстур: списка сцен у игры нет, иду по именам (%d), несуществующие пропущу", g_tour.count);
         }
