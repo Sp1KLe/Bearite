@@ -4467,9 +4467,52 @@ void hive_block_tick(long long now) {
     if (off) logf_("улей: отключено блоков %d", off);
 }
 
+// [HIVE-SCAN] Диагностика ожидания после входа в телепорт улья в мультиплеере: раз в секунду (только пока игрок в комнате) пишем в лог состояние
+// LevelLoader и триггеров перехода на уровни улья; строка пишется только при изменении.
+void hive_wait_diag(long long now) {
+    static long long last = 0; static std::string prev; static int logs = 0;
+    if (g_scene != "hub" || logs >= 80 || now - last < 1000) return;
+    last = now;
+    static void* tLL = nullptr; static void* tLT = nullptr;
+    if (!tLL) tLL = type_of("", "LevelLoader");
+    if (!tLT) tLT = type_of("", "LevelTransitionTrigger");
+    if (!tLL || !tLT) return;
+    std::string cur;
+    char b[160];
+    if (void* arr = find_objects(tLL)) {
+        uintptr_t n = arr_len(arr); if (n > 4) n = 4;
+        for (uintptr_t i = 0; i < n; ++i) {
+            void* o = *(void**)arr_elem(arr, sizeof(void*), i);
+            if (!o) continue;
+            snprintf(b, sizeof b, "LevelLoader: грузит=%d готов=%d вход_заблокирован=%d загрузок=%d цель=«%s»; ",
+                     (int)((uintptr_t)field_obj(o, "isLoading") & 0xFF), (int)((uintptr_t)field_obj(o, "ReadyToStart") & 0xFF),
+                     (int)((uintptr_t)field_obj(o, "areInputBlocked") & 0xFF), (int)((uintptr_t)field_obj(o, "_levelLoadsCount") & 0xFFFF),
+                     utf8(field_obj(o, "_targetLevel")).c_str());
+            cur += b;
+        }
+    }
+    if (void* arr = find_objects(tLT)) {
+        uintptr_t n = arr_len(arr); if (n > 40) n = 40;
+        for (uintptr_t i = 0; i < n; ++i) {
+            void* o = *(void**)arr_elem(arr, sizeof(void*), i);
+            if (!o) continue;
+            std::string tgt = utf8(field_obj(o, "targetScene"));
+            std::string low = tgt;
+            for (auto& ch : low) ch = (char)tolower((unsigned char)ch);
+            if (low.find("hive") == std::string::npos) continue;
+            void* wl = field_obj(o, "_waitingPlayers");
+            int cnt = wl ? (int)((uintptr_t)field_obj(wl, "_size") & 0xFFFF) : -1;
+            snprintf(b, sizeof b, "переход «%s»: таймер=%d ждут=%d; ", tgt.c_str(), (int)((uintptr_t)field_obj(o, "_isTimerValid") & 0xFF), cnt);
+            cur += b;
+        }
+    }
+    if (cur != prev) { prev = cur; ++logs; logf_("улей-ожидание: %s", cur.c_str()); }
+}
+
 void w_tick(long long now) {
     w_studio_flag(now);
     try { hive_block_tick(now); } catch (...) {}
+    try { hive_wait_diag(now); } catch (...) {}
     if (g_pmOpen) return;
     if (now - g_wLast < 700) return;
     g_wLast = now;
