@@ -4396,8 +4396,27 @@ void w_studio_flag(long long now) {
 // и слова про блок/запрет, пишем их в лог и выключаем (платформы телепорта, пол и стены не трогаем).
 static bool hive_has(const std::string& low, const char* const* ws, size_t n) { for (size_t i = 0; i < n; ++i) if (low.find(ws[i]) != std::string::npos) return true; return false; }
 void hive_block_tick(long long now) {
-    static long long last = 0; static std::unordered_set<int> seen; static std::string sceneSeen;
-    if (g_scene != "hub") { if (!seen.empty() || !sceneSeen.empty()) { seen.clear(); sceneSeen.clear(); } return; }
+    static long long last = 0, lastFast = 0; static std::unordered_set<int> seen; static std::string sceneSeen;
+    static std::vector<uintptr_t> hBlk; static int reLog = 0;   // объекты-блокеры: игра включает их заново при входе в комнату, поэтому держим и выключаем снова
+    if (g_scene != "hub") {
+        if (!seen.empty() || !sceneSeen.empty()) { seen.clear(); sceneSeen.clear(); }
+        for (uintptr_t h : hBlk) gch_free(h);
+        hBlk.clear();
+        return;
+    }
+    if (!hBlk.empty() && now - lastFast >= 400 && F.set_active && F.get_active) {
+        lastFast = now;
+        for (size_t i = 0; i < hBlk.size();) {
+            void* go = target(hBlk[i]);
+            if (!go || !ws_alive(go)) { gch_free(hBlk[i]); hBlk.erase(hBlk.begin() + i); continue; }
+            void* r = inv(F.get_active, go);
+            if (r && *(const uint8_t*)obj_unbox(r)) {
+                bool offv = false; void* sa[1] = {&offv}; inv(F.set_active, go, sa);
+                if (reLog++ < 20) logf_("улей: игра снова включила блок «%s», выключаю", name_of(go).c_str());
+            }
+            ++i;
+        }
+    }
     if (now - last < 2000) return;
     last = now;
     if (!F.type_collider || !F.get_transform || !F.get_parent || !F.col_get_enabled || !F.collider_enabled) return;
@@ -4434,6 +4453,15 @@ void hive_block_tick(long long now) {
             inv(F.collider_enabled, o, c);
             ++off;
             logf_("улей: отключаю блок «%s»", path.c_str());
+            // сам объект блока и его родитель («…Blocker» с табличкой запрета) гасим и запоминаем: игра включит их снова в мультиплеере
+            if (low.find("blocker") != std::string::npos && F.get_gameobject && F.set_active && hBlk.size() < 6) {
+                void* cgo = inv(F.get_gameobject, o);
+                void* ptr = inv(F.get_parent, tr);
+                void* pgo = ptr ? inv(F.get_gameobject, ptr) : nullptr;
+                bool offv = false; void* sa[1] = {&offv};
+                for (void* g : {pgo, cgo}) if (g) { inv(F.set_active, g, sa); hBlk.push_back(gch_new(g, 0)); }
+                logf_("улей: объект блока выключен и под присмотром (%zu)", hBlk.size());
+            }
         }
     }
     if (off) logf_("улей: отключено блоков %d", off);
