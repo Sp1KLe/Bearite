@@ -48,7 +48,10 @@ class ChatOverlay(private val act: Activity, private val parent: FrameLayout) {
     private lateinit var input: EditText
     private var chatOpen = false
 
-    private class Msg(val who: String, val text: String, val mine: Boolean, val sys: Boolean)
+    private class Msg(val who: String, val text: String, val mine: Boolean, val sys: Boolean) {
+        @Volatile var faded = false   // сообщение уже погасло на экране: при закрытии чата его заново не показываем
+    }
+    private val lineMsg = java.util.WeakHashMap<View, Msg>()   // строка в ленте -> её сообщение
     private val history = ArrayList<Msg>()
 
     @Volatile private var running = false
@@ -232,10 +235,12 @@ class ChatOverlay(private val act: Activity, private val parent: FrameLayout) {
             .withEndAction { if (!chatOpen) inputRow.visibility = View.GONE }.start()
         bubble.text = "•••"
         // стопка остаётся на экране: последние MAX_LINES строк, каждая гаснет сама через HOLD_MS
+        // уже погасшие сообщения не возвращаем: иначе открыть и закрыть чат заново показывало бы старые строки
         val kids = (0 until feed.childCount).map { feed.getChildAt(it) }
-        for (v in kids.dropLast(MAX_LINES)) feed.removeView(v)
+        val keep = kids.filter { lineMsg[it]?.faded != true }.takeLast(MAX_LINES)
+        for (v in kids) if (v !in keep) feed.removeView(v)
         scroll.scrollTo(0, 0)
-        for (v in kids.takeLast(MAX_LINES)) if (v.tag != "x") armFade(v)
+        for (v in keep) if (v.tag != "x") armFade(v)
     }
 
     private fun sendAndClose() {
@@ -305,6 +310,7 @@ class ChatOverlay(private val act: Activity, private val parent: FrameLayout) {
         }
         // если читатель уже внизу ленты, новые сообщения прокручивают её сами; если он листает историю вверх, не мешаем
         val atBottom = scroll.scrollY + scroll.height >= feed.height - dp(24)
+        lineMsg[tv] = m
         feed.addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(2) })
         if (animate) tv.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(300).setInterpolator(EMPH_IN).start()
         if (fading) {
@@ -333,6 +339,7 @@ class ChatOverlay(private val act: Activity, private val parent: FrameLayout) {
 
     private fun feedFade(v: View, ms: Long) {
         v.tag = "x"
+        lineMsg[v]?.faded = true
         v.animate().alpha(0f).setDuration(ms).setInterpolator(EMPH_OUT).withEndAction { feed.removeView(v) }.start()
     }
 
