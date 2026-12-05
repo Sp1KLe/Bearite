@@ -4498,17 +4498,75 @@ void hive_vote_diag(long long now) {
             if (!o) continue;
             void* ld = field_obj(o, "levelData");
             std::string sc = ld ? utf8(field_obj(ld, "sceneName")) : std::string("?");
-            std::string key = ld ? utf8(field_obj(ld, "levelDisplayKey")) : std::string("?");
-            snprintf(b, sizeof b, "платформа «%s» ключ «%s»: открыта=%d выбирают=%d занята=%d; ", sc.c_str(), key.c_str(), bl(mUnlocked, o), bl(mSelecting, o), field_obj(o, "_activePlayer") != nullptr);
+            snprintf(b, sizeof b, "[%s id%d о%d в%d з%d] ", sc.c_str(), ld ? (int)((uintptr_t)field_obj(ld, "levelId") & 0xFFFF) : -1, bl(mUnlocked, o), bl(mSelecting, o), field_obj(o, "_activePlayer") != nullptr);
             cur += b;
         }
     }
     if (cur != prev) { prev = cur; ++logs; logf_("улей-голосование: %s", cur.c_str()); }
 }
 
+// [HIVE-SCAN] В мультиплеере голосование за улей идёт с номером уровня 0 («ui_level 0»), и после «принять» игра не находит платформу — уровень не стартует.
+// Следим за голосованием «начать уровень» (VoteManager): когда оно закончилось, принятых больше отклонённых, игра сама не запустила уровень (нет LevelEntrance.LoadLevel)
+// и на платформе улья номер уровня совпадает с номером голосования — запускаем уровень сами (LevelEntrance.LoadLevel() на платформе улья). Каждый клиент делает это у себя.
+long long tp_load_start();   // определена после g_tp
+void hive_force_tick(long long now) {
+    static long long last = 0, pendAt = 0; static bool was = false, pend = false; static int vType = 0, vData = 0, acc = 0, dec = 0, pAcc = 0, pDec = 0, pData = 0, tries = 0;
+    if (g_scene != "hub" || now - last < 300) return;
+    last = now;
+    static void *kVM = nullptr, *tVM = nullptr, *tLE = nullptr, *kLE = nullptr, *mIsV = nullptr, *mType = nullptr, *mData = nullptr, *mCount = nullptr, *mLoad = nullptr;
+    if (!kVM) {
+        kVM = bearite_find_class("", "VoteManager"); tVM = type_of("", "VoteManager"); kLE = bearite_find_class("", "LevelEntrance"); tLE = type_of("", "LevelEntrance");
+        if (kVM) { mIsV = bearite_il2.class_get_method_from_name(kVM, "IsVoting", 0); mType = bearite_il2.class_get_method_from_name(kVM, "GetCurrentVoteType", 0);
+                   mData = bearite_il2.class_get_method_from_name(kVM, "GetCurrentVoteAdditionalData", 0); mCount = bearite_il2.class_get_method_from_name(kVM, "GetVoteCount", 1); }
+        if (kLE) mLoad = bearite_il2.class_get_method_from_name(kLE, "LoadLevel", 0);
+    }
+    if (!tVM || !tLE || !mIsV || !mType || !mData || !mCount || !mLoad) return;
+    void* arr = find_objects(tVM);
+    void* vm = arr && arr_len(arr) > 0 ? *(void**)arr_elem(arr, sizeof(void*), 0) : nullptr;
+    if (!vm) return;
+    void* r = inv(mIsV, vm);
+    bool voting = r && *(const uint8_t*)obj_unbox(r);
+    if (voting) {
+        was = true;
+        void* t = inv(mType, vm); vType = t ? *(const int*)obj_unbox(t) : 0;
+        void* d = inv(mData, vm); vData = d ? (int)*(const uint8_t*)obj_unbox(d) : 0;
+        int one = 1, two = 2; void* a1[1] = {&one}; void* a2[1] = {&two};
+        void* ra = inv(mCount, vm, a1); void* rd = inv(mCount, vm, a2);
+        if (ra) acc = *(const int*)obj_unbox(ra);
+        if (rd) dec = *(const int*)obj_unbox(rd);
+        return;
+    }
+    if (was) {
+        was = false;
+        if (vType == 1) { pend = true; pendAt = now; pAcc = acc; pDec = dec; pData = vData; logf_("улей-запуск: голосование «начать уровень» закончилось (номер %d, за %d, против %d)", pData, pAcc, pDec); }
+        acc = dec = 0;
+    }
+    if (!pend || now - pendAt < 3000) return;
+    pend = false;
+    if (pAcc <= pDec) { logf_("улей-запуск: голосование не принято, ничего не делаю"); return; }
+    if (tp_load_start() >= pendAt) { logf_("улей-запуск: игра сама запустила уровень, не вмешиваюсь"); return; }
+    void* ents = find_objects(tLE);
+    uintptr_t n = ents ? arr_len(ents) : 0; if (n > 30) n = 30;
+    for (uintptr_t i = 0; i < n; ++i) {
+        void* o = *(void**)arr_elem(ents, sizeof(void*), i);
+        if (!o) continue;
+        void* ld = field_obj(o, "levelData");
+        if (!ld) continue;
+        std::string sc = utf8(field_obj(ld, "sceneName"));
+        int id = (int)((uintptr_t)field_obj(ld, "levelId") & 0xFFFF);
+        if (sc != "hive" || id != pData) continue;
+        if (tries++ >= 6) { logf_("улей-запуск: слишком много попыток, остановлено"); return; }
+        logf_("улей-запуск: игра не запустила улей (номер %d), запускаю LevelEntrance.LoadLevel на платформе улья", pData);
+        inv(mLoad, o);
+        return;
+    }
+    logf_("улей-запуск: платформа улья с номером %d не найдена", pData);
+}
+
 void w_tick(long long now) {
     w_studio_flag(now);
     try { hive_block_tick(now); } catch (...) {}
+    try { hive_force_tick(now); } catch (...) {}
     try { hive_vote_diag(now); } catch (...) {}
     if (g_pmOpen) return;
     if (now - g_wLast < 700) return;
@@ -5179,6 +5237,7 @@ struct TpState {
     std::string scene;
     void *type2d = nullptr, *typeMat = nullptr;
 } g_tp;
+long long tp_load_start() { return g_tp.loadStart; }
 
 std::string tp_lower(std::string s) {
     for (auto& c : s) c = (char)tolower((unsigned char)c);
