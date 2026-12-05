@@ -277,7 +277,7 @@ void scan_loading_screen() {
 }
 
 /** Разведка: классы игры, в имени которых есть слова про уровни, запуск, переходы, окна. Пишет в лог методы и поля. */
-void scan_classes() {
+void scan_classes(bool hiveOnly = false) {   // [HIVE-SCAN] hiveOnly: только классы про улей/мультиплеер (запускается само, лог остаётся коротким)
     auto img_count = sym<size_t (*)(void*)>("il2cpp_image_get_class_count");
     auto img_class = sym<void* (*)(void*, size_t)>("il2cpp_image_get_class");
     auto cls_ns = sym<const char* (*)(void*)>("il2cpp_class_get_namespace");
@@ -291,6 +291,7 @@ void scan_classes() {
     auto dom_get = sym<void* (*)()>("il2cpp_domain_get");
     auto dom_asms = sym<void** (*)(void*, size_t*)>("il2cpp_domain_get_assemblies");
     if (!img_count || !img_class || !cls_ns || !dom_get || !dom_asms || !asm_image) { logf_("разведка классов: нет функций il2cpp"); return; }
+    static const char* hiveWords[] = {"hive", "multi", "network", "online", "coop"};
     static const char* words[] = {"achiev", "trophy", "launch", "vote", "level", "transition", "fade", "loading", "scene", "portal", "popup",
                                   "dialog", "panel", "select", "travel", "teleport", "warp", "curtain", "wipe", "cutscene",
                                   "worldmap", "stage", "player", "pause", "ingamemenu", "gamemenu", "mainmenu",
@@ -330,8 +331,12 @@ void scan_classes() {
             std::string low = nm;
             for (auto& ch : low) ch = (char)tolower((unsigned char)ch);
             bool hit = false, isDeep = false;
-            for (auto w : words) if (low.find(w) != std::string::npos) { hit = true; break; }
-            for (auto dn : deep) if (strcmp(nm, dn) == 0) isDeep = true;
+            if (hiveOnly) {
+                for (auto w : hiveWords) if (low.find(w) != std::string::npos) { hit = true; isDeep = true; break; }
+            } else {
+                for (auto w : words) if (low.find(w) != std::string::npos) { hit = true; break; }
+                for (auto dn : deep) if (strcmp(nm, dn) == 0) isDeep = true;
+            }
             if (!hit && !isDeep) continue;
             if (nm[0] == '<') continue;
             ++shown;
@@ -6083,7 +6088,8 @@ void bind_unity() {
     F.instantiate_parent = find_method_types(ob, "Instantiate", {"Object", "Transform"});
     F.destroy_imm = m0(ob, "DestroyImmediate", 1);
     try { resolve_symoffs(); } catch (...) {}
-    if (access((g_mapsDir + "/_dumpclasses").c_str(), F_OK) == 0) scan_classes();   // разведка классов — только по флаг-файлу (иначе лог тонет в тысячах строк)
+    if (access((g_mapsDir + "/_dumpclasses").c_str(), F_OK) == 0) scan_classes();   // полная разведка — только по флаг-файлу (иначе лог тонет в тысячах строк)
+    else { try { scan_classes(true); } catch (...) {} }   // [HIVE-SCAN] временно: найти, чем игра блокирует улей в мультиплеере
     F.get_component = find_method_p0(go, "GetComponent", 1, "Type");
     F.get_material = m0(rd, "get_material", 0);
     F.set_color = m0(mt, "set_color", 1);
