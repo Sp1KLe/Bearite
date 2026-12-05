@@ -56,6 +56,12 @@ class ChatOverlay(private val act: Activity, private val parent: FrameLayout) {
     @Volatile private var room = ""
     /** Настоящая комната мультиплеера: без неё чата нет. */
     @Volatile private var realRoom = ""
+    /** Комната прямо сейчас по файлу maps/_room (одиночная игра — не комната). Нужна и отправке, и слежению за потоком: realRoom обновляет только основной цикл. */
+    private fun currentRoomName(): String {
+        val raw = try { roomFile.readText().trim() } catch (_: Throwable) { "" }
+        return if (raw == OFFLINE_ROOM) "" else raw
+    }
+    @Volatile private var roomSwitched = false   // поток ntfy оборван намеренно из-за смены комнаты: это не ошибка связи
     val inRoom: Boolean get() = room.isNotEmpty()
     var onRoomChanged: (() -> Unit)? = null
     private var after = 0L
@@ -348,7 +354,7 @@ class ChatOverlay(private val act: Activity, private val parent: FrameLayout) {
     private fun send() {
         val text = input.text.toString().trim()
         if (text.isEmpty()) return
-        val r = realRoom; val u = url
+        val r = currentRoomName(); val u = url
         if (u.isEmpty()) { sys("Сначала укажи сервер (⚙)."); return }
         if (r.isEmpty()) { sys("Ты не в комнате игры — чат недоступен."); return }
         input.setText("")
@@ -393,6 +399,7 @@ class ChatOverlay(private val act: Activity, private val parent: FrameLayout) {
         var shownRaw = "?"
         while (running) {
             try {
+                roomSwitched = false
                 val raw = try { roomFile.readText().trim() } catch (_: Throwable) { "" }
                 room = raw
                 val r = if (raw == OFFLINE_ROOM) "" else raw   // одиночная игра — это не комната
@@ -415,6 +422,19 @@ class ChatOverlay(private val act: Activity, private val parent: FrameLayout) {
                     val code = c.responseCode
                     if (code != 200) { c.disconnect(); throw RuntimeException("код $code") }
                     if (failed > 0) { failed = 0; main.post { sys("Связь восстановлена.") } }
+                    // readLine блокируется на потоке (до сообщения или keepalive), а realRoom обновляет только этот же цикл — смену комнаты он не видел,
+                    // и чат оставался на старой комнате. Отдельный наблюдатель раз в секунду сверяет файл комнаты и рвёт поток.
+                    val watchStop = java.util.concurrent.atomic.AtomicBoolean(false)
+                    Thread {
+                        try {
+                            while (!watchStop.get() && running) {
+                                Thread.sleep(1000)
+                                val cr = currentRoomName()
+                                if (cr != r) { realRoom = cr; roomSwitched = true; try { c.disconnect() } catch (_: Throwable) {}; break }
+                            }
+                        } catch (_: InterruptedException) {}
+                    }.apply { isDaemon = true; name = "bearite-chat-room" }.start()
+                    try {
                     c.inputStream.bufferedReader().use { rd ->
                         while (running) {
                             val ln = rd.readLine() ?: break
@@ -427,6 +447,7 @@ class ChatOverlay(private val act: Activity, private val parent: FrameLayout) {
                             show(m.optString("n", "игрок"), m.optString("t"), m.optString("c") == cid)
                         }
                     }
+                    } finally { watchStop.set(true) }
                     c.disconnect()
                 } else {
                     val c = open("$u/poll?room=${URLEncoder.encode(r, "UTF-8")}&after=$after&wait=20")
@@ -448,6 +469,7 @@ class ChatOverlay(private val act: Activity, private val parent: FrameLayout) {
                 }
             } catch (t: InterruptedException) { return
             } catch (t: Throwable) {
+                if (roomSwitched) { roomSwitched = false; continue }   // поток оборван из-за смены комнаты — просто переподключаемся
                 if (failed++ == 0) main.post { sys("Нет связи с сервером, пробую снова…") }
                 try { Thread.sleep(minOf(10000L, 1500L * failed)) } catch (_: InterruptedException) { return }
             }
