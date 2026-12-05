@@ -71,6 +71,13 @@ class GameActivity : Activity() {
         BLog.init(this)
         Thread { SceneReplace.sync(this) }.start()
         BLog.i("GameActivity: старт, pid=${Process.myPid()}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}")
+        // чат: имя комнаты в maps/_room осталось от прошлого запуска (мод перезапишет его только после старта игры), и чат подключался к старой комнате.
+        // Файл старше процесса игры — устаревший, убираем; настоящую комнату этого запуска мод запишет сам.
+        try {
+            val rf = File(File(filesDir, "maps"), "_room")
+            val procStart = System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())
+            if (rf.exists() && rf.lastModified() < procStart) { rf.delete(); BLog.i("чат: старая комната прошлого запуска сброшена") }
+        } catch (_: Throwable) {}
         // маркер «игра идёт»: если он остался после выхода, процесс убили аварийно
         try { File(filesDir, RUNNING_MARKER).writeText(System.currentTimeMillis().toString()) } catch (_: Throwable) {}
         startSaveWatch()   // диагностика: что игра делает с файлами сохранений
