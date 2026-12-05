@@ -4467,9 +4467,49 @@ void hive_block_tick(long long now) {
     if (off) logf_("улей: отключено блоков %d", off);
 }
 
+// [HIVE-SCAN] Только чтение: состояние голосования (VoteManager) и платформ входа на уровни (LevelEntrance: сцена, ключ названия, открыт ли, выбирают ли сейчас).
+// Раз в секунду в хабе, строка пишется при изменении (не больше 60 раз). Нужно, чтобы увидеть, на каком шаге застревает улей в мультиплеере.
+void hive_vote_diag(long long now) {
+    static long long last = 0; static std::string prev; static int logs = 0;
+    if (g_scene != "hub" || logs >= 60 || now - last < 1000) return;
+    last = now;
+    static void *kVM = nullptr, *kLE = nullptr, *tLE = nullptr, *tVM = nullptr;
+    static void *mIsVoting = nullptr, *mVType = nullptr, *mVData = nullptr, *mVPlayers = nullptr, *mShould = nullptr, *mUnlocked = nullptr, *mSelecting = nullptr;
+    if (!kVM) {
+        kVM = bearite_find_class("", "VoteManager"); kLE = bearite_find_class("", "LevelEntrance");
+        tVM = type_of("", "VoteManager"); tLE = type_of("", "LevelEntrance");
+        if (kVM) { mIsVoting = bearite_il2.class_get_method_from_name(kVM, "IsVoting", 0); mVType = bearite_il2.class_get_method_from_name(kVM, "GetCurrentVoteType", 0);
+                   mVData = bearite_il2.class_get_method_from_name(kVM, "GetCurrentVoteAdditionalData", 0); mVPlayers = bearite_il2.class_get_method_from_name(kVM, "GetVotingPlayerCount", 0);
+                   mShould = bearite_il2.class_get_method_from_name(kVM, "ShouldLocalPlayerVote", 0); }
+        if (kLE) { mUnlocked = bearite_il2.class_get_method_from_name(kLE, "IsUnlocked", 0); mSelecting = bearite_il2.class_get_method_from_name(kLE, "IsSelectingLevel", 0); }
+        logf_("улей-голосование: VoteManager=%d LevelEntrance=%d", kVM != nullptr, kLE != nullptr);
+    }
+    auto bl = [&](void* m, void* o) -> int { if (!m || !o) return -1; void* r = inv(m, o); return r ? (int)(*(const uint8_t*)obj_unbox(r)) : -1; };
+    auto in = [&](void* m, void* o) -> int { if (!m || !o) return -1; void* r = inv(m, o); return r ? *(const int*)obj_unbox(r) : -1; };
+    std::string cur; char b[200];
+    if (tVM) if (void* arr = find_objects(tVM)) if (arr_len(arr) > 0) {
+        void* o = *(void**)arr_elem(arr, sizeof(void*), 0);
+        if (o) { snprintf(b, sizeof b, "голосование: идёт=%d тип=%d данные=%d игроков=%d мне_голосовать=%d; ", bl(mIsVoting, o), in(mVType, o), bl(mVData, o), in(mVPlayers, o), bl(mShould, o)); cur += b; }
+    }
+    if (tLE) if (void* arr = find_objects(tLE)) {
+        uintptr_t n = arr_len(arr); if (n > 30) n = 30;
+        for (uintptr_t i = 0; i < n; ++i) {
+            void* o = *(void**)arr_elem(arr, sizeof(void*), i);
+            if (!o) continue;
+            void* ld = field_obj(o, "levelData");
+            std::string sc = ld ? utf8(field_obj(ld, "sceneName")) : std::string("?");
+            std::string key = ld ? utf8(field_obj(ld, "levelDisplayKey")) : std::string("?");
+            snprintf(b, sizeof b, "платформа «%s» ключ «%s»: открыта=%d выбирают=%d занята=%d; ", sc.c_str(), key.c_str(), bl(mUnlocked, o), bl(mSelecting, o), field_obj(o, "_activePlayer") != nullptr);
+            cur += b;
+        }
+    }
+    if (cur != prev) { prev = cur; ++logs; logf_("улей-голосование: %s", cur.c_str()); }
+}
+
 void w_tick(long long now) {
     w_studio_flag(now);
     try { hive_block_tick(now); } catch (...) {}
+    try { hive_vote_diag(now); } catch (...) {}
     if (g_pmOpen) return;
     if (now - g_wLast < 700) return;
     g_wLast = now;
