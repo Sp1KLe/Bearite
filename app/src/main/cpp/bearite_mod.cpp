@@ -5659,6 +5659,14 @@ void btn_icons_tick(long long now) {
             if (g_bi.done.count(id) || g_bi.seen.count(id)) continue;
             std::string t = utf8(inv(getter, c));
             while (!t.empty() && (t.back() == ' ' || t.back() == '\n')) t.pop_back();
+            if (g_scene == "credits" && t.size() <= 12 && !t.empty() && g_bi.logged.insert(-id).second && g_bi.logged.size() < 60) {   // диагностика титров: какие короткие надписи там есть и где
+                void* tr0 = inv(F.get_transform, c);
+                void* pv0 = tr0 ? inv(F.get_position, tr0) : nullptr;
+                float p0[3] = {0, 0, 0}; if (pv0) memcpy(p0, obj_unbox(pv0), sizeof p0);
+                std::string chain0; void* q0 = tr0;
+                for (int d = 0; d < 5 && q0; ++d) { void* g0 = inv(F.get_gameobject, q0); chain0 += (g0 ? name_of(g0) : std::string("?")) + "<"; q0 = inv(F.get_parent, q0); }
+                logf_("титры: надпись «%s» позиция %.0f,%.0f цепочка %s", t.c_str(), p0[0], p0[1], chain0.c_str());
+            }
             if (t != "A" && t != "B") { g_bi.seen.insert(id); continue; }
             void* tr = inv(F.get_transform, c);
             void* pv = tr ? inv(F.get_position, tr) : nullptr;
@@ -5666,7 +5674,8 @@ void btn_icons_tick(long long now) {
             float pos[3]; memcpy(pos, obj_unbox(pv), sizeof pos);
             void* par = inv(F.get_parent, tr);
             void* cgo = inv(F.get_gameobject, c);
-            if (g_bi.logged.insert(id).second && g_bi.logged.size() <= 24) {
+            bool hudLike = pos[0] > W * 0.5f && pos[0] <= W + 1.f && pos[1] < H * 0.7f && pos[1] >= 0.f;
+            if (hudLike && g_bi.logged.insert(id).second && g_bi.logged.size() <= 60) {
                 std::string chain;
                 void* q = tr;
                 for (int d = 0; d < 6 && q; ++d) { void* g = inv(F.get_gameobject, q); chain += (g ? name_of(g) : std::string("?")) + "<"; q = inv(F.get_parent, q); }
