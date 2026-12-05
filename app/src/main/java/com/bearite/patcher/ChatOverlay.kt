@@ -238,7 +238,7 @@ class ChatOverlay(private val act: Activity, private val parent: FrameLayout) {
         // уже погасшие сообщения не возвращаем: иначе открыть и закрыть чат заново показывало бы старые строки
         val kids = (0 until feed.childCount).map { feed.getChildAt(it) }
         val keep = kids.filter { lineMsg[it]?.faded != true }.takeLast(MAX_LINES)
-        for (v in kids) if (v !in keep) feed.removeView(v)
+        for (v in kids) if (v !in keep) { lineMsg[v]?.faded = true; feed.removeView(v) }   // не оставшееся на экране считаем погасшим, чтобы оно не вернулось при следующем закрытии
         scroll.scrollTo(0, 0)
         for (v in keep) if (v.tag != "x") armFade(v)
     }
