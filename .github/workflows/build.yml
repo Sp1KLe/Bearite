@@ -72,8 +72,19 @@ jobs:
       - name: Build debug APK
         run: |
           set +e
-          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle_build.log
-          rc=${PIPESTATUS[0]}
+          for attempt in 1 2 3 4 5; do
+            gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle_build.log
+            rc=${PIPESTATUS[0]}
+            [ "$rc" -eq 0 ] && break
+            # Maven Central иногда отвечает 429 (слишком много запросов с адресов GitHub) или рвёт соединение: это не ошибка кода, ждём и повторяем.
+            # Настоящие ошибки компиляции и ресурсов не повторяем.
+            if grep -q -E "Received status code (429|502|503|504)|Connection reset|timed out|Read timed out" gradle_build.log; then
+              echo "::warning::попытка $attempt: временная ошибка скачивания зависимостей, жду $((attempt * 60)) с и пробую снова"
+              sleep $((attempt * 60))
+            else
+              break
+            fi
+          done
           if [ "$rc" -ne 0 ]; then
             # ошибки компиляции и ресурсов дублируем в аннотации
             grep -E "^e: |error:|AAPT|Resource|What went wrong|Execution failed|> " gradle_build.log | head -25 | cut -c1-400 | while IFS= read -r l; do echo "::error::${l}"; done
