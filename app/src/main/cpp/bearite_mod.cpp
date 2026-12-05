@@ -4392,8 +4392,56 @@ void w_studio_flag(long long now) {
     }
 }
 
+// [HIVE-SCAN] Вход в улей в мультиплеере закрыт невидимым блоком (коллайдер) со знаком запрета. Ищем в хабе коллайдеры, в пути которых есть «hive»
+// и слова про блок/запрет, пишем их в лог и выключаем (платформы телепорта, пол и стены не трогаем).
+static bool hive_has(const std::string& low, const char* const* ws, size_t n) { for (size_t i = 0; i < n; ++i) if (low.find(ws[i]) != std::string::npos) return true; return false; }
+void hive_block_tick(long long now) {
+    static long long last = 0; static std::unordered_set<int> seen; static std::string sceneSeen;
+    if (g_scene != "hub") { if (!seen.empty() || !sceneSeen.empty()) { seen.clear(); sceneSeen.clear(); } return; }
+    if (now - last < 2000) return;
+    last = now;
+    if (!F.type_collider || !F.get_transform || !F.get_parent || !F.col_get_enabled || !F.collider_enabled) return;
+    void* arr = find_objects(F.type_collider);
+    if (!arr) return;
+    static const char* const blockW[] = {"block", "barrier", "forbid", "lock", "closed", "deny", "disable", "multi", "invisible", "restrict", "prohibit", "blocker"};
+    static const char* const keepW[] = {"plate", "tele", "portal", "floor", "ground", "terrain", "wall", "stair", "road", "platform"};
+    static const char* const hiveW[] = {"hive", "улей"};
+    uintptr_t cnt = arr_len(arr);
+    if (cnt > 20000) cnt = 20000;
+    int logged = 0, off = 0;
+    for (uintptr_t i = 0; i < cnt; ++i) {
+        void* o = *(void**)arr_elem(arr, sizeof(void*), i);
+        if (!o) continue;
+        int id = inst_id(o);
+        if (id && seen.count(id)) continue;
+        void* tr = inv(F.get_transform, o);
+        if (!tr) continue;
+        std::string path, own = name_of(tr);
+        void* t = tr;
+        for (int d = 0; d < 8 && t; ++d) { path = name_of(t) + (path.empty() ? "" : "/" + path); t = inv(F.get_parent, t); }
+        std::string low = path;
+        for (auto& ch : low) ch = (char)tolower((unsigned char)ch);
+        if (!hive_has(low, hiveW, 2)) continue;
+        if (id) seen.insert(id);
+        bool en = false;
+        { void* r = inv(F.col_get_enabled, o); en = r && *(const uint8_t*)obj_unbox(r); }
+        if (logged < 60) { ++logged; logf_("улей: коллайдер «%s» %s", path.c_str(), en ? "включён" : "выключен"); }
+        if (!en) continue;
+        bool blockish = hive_has(low, blockW, sizeof(blockW) / sizeof(blockW[0]));
+        bool keep = hive_has(low, keepW, sizeof(keepW) / sizeof(keepW[0]));
+        if (blockish && !keep) {
+            uint8_t zero = 0; void* c[1] = {&zero};
+            inv(F.collider_enabled, o, c);
+            ++off;
+            logf_("улей: отключаю блок «%s»", path.c_str());
+        }
+    }
+    if (off) logf_("улей: отключено блоков %d", off);
+}
+
 void w_tick(long long now) {
     w_studio_flag(now);
+    try { hive_block_tick(now); } catch (...) {}
     if (g_pmOpen) return;
     if (now - g_wLast < 700) return;
     g_wLast = now;
