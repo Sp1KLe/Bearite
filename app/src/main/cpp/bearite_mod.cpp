@@ -5091,8 +5091,18 @@ void tp_init() {
     if (access(guard.c_str(), F_OK) == 0) {
         std::vector<unsigned char> gv;
         std::string what = read_file(guard, gv) ? std::string((const char*)gv.data(), gv.size()) : std::string("?");
-        logf_("текстур-паки отключены: в прошлый раз игра упала на текстуре «%s». Поменяй набор паков в лаунчере, чтобы попробовать снова", what.c_str());
-        return;
+        // Файл-страховка остаётся и когда игру просто закрыли (смахнули из списка недавних) посреди подмены, не только при падении.
+        // Поэтому с первого раза не отключаем: пробуем ещё раз, а если снова остановились на той же текстуре — тогда это она, отключаем.
+        std::string seenPath = g_mapsDir + "/_tp_guard_seen";
+        std::vector<unsigned char> sv;
+        std::string seen = read_file(seenPath, sv) ? std::string((const char*)sv.data(), sv.size()) : std::string();
+        if (seen == what) {
+            logf_("текстур-паки отключены: игра дважды подряд остановилась на текстуре «%s». Поменяй набор паков в лаунчере, чтобы попробовать снова", what.c_str());
+            return;
+        }
+        if (FILE* sf = fopen(seenPath.c_str(), "w")) { fputs(what.c_str(), sf); fclose(sf); }
+        unlink(guard.c_str());
+        logf_("текстур-паки: в прошлый раз игра остановилась на текстуре «%s» (возможно, её просто закрыли), пробую ещё раз; если снова остановится на ней — отключу", what.c_str());
     }
     std::string txt((const char*)raw.data(), raw.size());
     size_t pos = 0;
@@ -5515,7 +5525,7 @@ bool tp_apply(bool dump, bool exportOn) {
         if (!bulk && rep + fail >= 6 && !exportOn) bulk = true;
         if (!dump && !bulk && now_ms() - t0 > (exportOn ? 25 : 12)) { more = true; break; }   // мало текстур — подмена по чуть-чуть (до ~12 мс за кадр)
     }
-    if (g_tp.on || exportOn) unlink(guard.c_str());
+    if (g_tp.on || exportOn) { unlink(guard.c_str()); unlink((g_mapsDir + "/_tp_guard_seen").c_str()); }
     g_tp.replaced += rep;
     g_tp.failedN += fail;
     g_tp.exportedTotal += exported;   // [AUTO-TOUR]
