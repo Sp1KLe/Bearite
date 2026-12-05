@@ -291,7 +291,7 @@ void scan_classes(bool hiveOnly = false) {   // [HIVE-SCAN] hiveOnly: тольк
     auto dom_get = sym<void* (*)()>("il2cpp_domain_get");
     auto dom_asms = sym<void** (*)(void*, size_t*)>("il2cpp_domain_get_assemblies");
     if (!img_count || !img_class || !cls_ns || !dom_get || !dom_asms || !asm_image) { logf_("разведка классов: нет функций il2cpp"); return; }
-    static const char* hiveWords[] = {"hive", "multi", "network", "online", "coop"};
+    static const char* hiveWords[] = {"hive", "multi", "network", "online", "coop", "vote", "launchplatform", "leveltransition", "teleporttrigger", "partysettings", "levelentrance", "levelname", "leveldata"};
     static const char* words[] = {"achiev", "trophy", "launch", "vote", "level", "transition", "fade", "loading", "scene", "portal", "popup",
                                   "dialog", "panel", "select", "travel", "teleport", "warp", "curtain", "wipe", "cutscene",
                                   "worldmap", "stage", "player", "pause", "ingamemenu", "gamemenu", "mainmenu",
